@@ -11,3 +11,4 @@ result
 # direnv (devs should have this file locally)
 .direnv/
 .envrc
+discord-gui
