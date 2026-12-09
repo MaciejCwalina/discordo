@@ -10,6 +10,7 @@ import (
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
 	"github.com/ayn2op/arikawa/v3/discord"
@@ -447,15 +448,33 @@ func (ui *chatUI) renderMessages() {
 	ui.messagesBox.Refresh()
 }
 
-// messageWidget renders one message: a header line plus its rich content.
+// messageWidget renders one message as a single IRC-style line: timestamp,
+// author and content. Reactions and embeds, when present, sit below it.
 func (ui *chatUI) messageWidget(message discord.Message) fyne.CanvasObject {
-	timestamp := message.Timestamp.Format("Jan 02 15:04")
-	header := widget.NewLabel("[" + timestamp + "] " + message.Author.Username)
+	timestamp := message.Timestamp.Format("3:04 PM")
 
-	children := append([]fyne.CanvasObject{header}, messageContentWidgets(message)...)
-	children = append(children, ui.reactionRowWidgets(message)...)
+	line := widget.NewRichText()
+	line.Segments = append(line.Segments,
+		&widget.TextSegment{
+			Text:  timestamp + " ",
+			Style: widget.RichTextStyle{ColorName: theme.ColorNamePlaceHolder},
+		},
+		&widget.TextSegment{
+			Text:  message.Author.Username + "  ",
+			Style: widget.RichTextStyle{TextStyle: fyne.TextStyle{Bold: true}},
+		},
+	)
+	line.Segments = append(line.Segments, inlineSegments(message.Content)...)
+	line.Wrapping = fyne.TextWrapWord
 
-	return container.NewVBox(children...)
+	below := ui.reactionRowWidgets(message)
+	below = append(below, messageImageWidgets(message)...)
+	below = append(below, embedWidgets(message.Embeds)...)
+	if len(below) == 0 {
+		return line
+	}
+
+	return container.NewBorder(nil, container.NewVBox(below...), nil, nil, line)
 }
 
 // eventLoop consumes gateway events and updates the open channel's view.
