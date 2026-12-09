@@ -49,6 +49,9 @@ type chatUI struct {
 	selectedChannelID discord.ChannelID
 	selectedGuild     sidebarEntry
 
+	// reactions holds per-message reaction counts fed by gateway events.
+	reactions *reactionStore
+
 	messagesBox    *fyne.Container
 	messagesScroll *container.Scroll
 	messages       []discord.Message
@@ -67,6 +70,7 @@ func newChatUI(window fyne.Window, logger *log.Logger, discordSession *session.S
 		events:  make(chan gateway.Event, 256),
 		stop:    make(chan struct{}),
 
+		reactions: newReactionStore(),
 		sidebarSignal: make(chan struct{}, 8),
 	}
 
@@ -445,7 +449,7 @@ func (ui *chatUI) messageWidget(message discord.Message) fyne.CanvasObject {
 	header := widget.NewLabel("[" + timestamp + "] " + message.Author.Username)
 
 	children := append([]fyne.CanvasObject{header}, messageContentWidgets(message)...)
-	children = append(children, reactionRowWidgets(message)...)
+	children = append(children, ui.reactionRowWidgets(message)...)
 
 	return container.NewVBox(children...)
 }

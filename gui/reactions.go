@@ -1,16 +1,30 @@
 package main
 
 import (
+	"sync"
+
 	"fyne.io/fyne/v2"
 
 	"github.com/ayn2op/arikawa/v3/discord"
 )
 
-// reactionRowWidgets renders the reaction buttons for a message.
+// reactionStore tracks per-message reaction counts fed by gateway events.
 //
-// Placeholder implementation: no reactions rendered yet. The reactions work
-// replaces this file's body with emoji reaction chips fed by
-// MESSAGE_REACTION_ADD / MESSAGE_REACTION_REMOVE events.
-func reactionRowWidgets(message discord.Message) []fyne.CanvasObject {
+// Placeholder implementation: stores nothing and renders nothing yet. The
+// reactions work fills in apply/snapshot and the chip rendering.
+type reactionStore struct {
+	mutex  sync.Mutex
+	counts map[discord.MessageID]map[string]int
+}
+
+// newReactionStore creates an empty store.
+func newReactionStore() *reactionStore {
+	return &reactionStore{
+		counts: make(map[discord.MessageID]map[string]int),
+	}
+}
+
+// reactionRowWidgets renders the reaction chips for a message.
+func (ui *chatUI) reactionRowWidgets(_ discord.Message) []fyne.CanvasObject {
 	return nil
 }
