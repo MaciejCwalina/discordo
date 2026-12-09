@@ -47,6 +47,7 @@ type chatUI struct {
 	channelEntries []sidebarEntry
 
 	selectedChannelID discord.ChannelID
+	selectedGuild     sidebarEntry
 
 	messagesBox    *fyne.Container
 	messagesScroll *container.Scroll
@@ -292,6 +293,7 @@ func (ui *chatUI) onGuildSelected(index int) {
 	}
 
 	entry := ui.sidebarEntries[index]
+	ui.selectedGuild = entry
 
 	var channels []discord.Channel
 	var err error
@@ -305,15 +307,32 @@ func (ui *chatUI) onGuildSelected(index int) {
 		ui.logger.Printf("channel load failed for %v: %v", entry.guildID, err)
 	}
 
-	// A guild can arrive before its channels are cached; fall back to REST
-	// so the list is never silently empty.
-	if !entry.isDM && len(channels) == 0 && err == nil {
-		fetched, fetchErr := ui.session.Client.Channels(entry.guildID)
-		if fetchErr == nil {
-			channels = fetched
-		}
-	}
+	ui.applyChannelEntries(entry, channels)
 
+	// A guild can arrive before its channels are cached; fetch them in the
+	// background so the UI thread never blocks on the network.
+	if !entry.isDM && len(channels) == 0 && err == nil {
+		go func() {
+			fetched, fetchErr := ui.session.Client.Channels(entry.guildID)
+			if fetchErr != nil {
+				ui.logger.Printf("channel fetch failed for %v: %v", entry.guildID, fetchErr)
+
+				return
+			}
+
+			fyne.Do(func() {
+				if ui.selectedGuild.guildID != entry.guildID || ui.selectedGuild.isDM != entry.isDM {
+					return
+				}
+
+				ui.applyChannelEntries(entry, fetched)
+			})
+		}()
+	}
+}
+
+// applyChannelEntries filters and sorts channels into the channel list.
+func (ui *chatUI) applyChannelEntries(entry sidebarEntry, channels []discord.Channel) {
 	entries := make([]sidebarEntry, 0, len(channels))
 	for _, channel := range channels {
 		switch {
@@ -420,15 +439,15 @@ func (ui *chatUI) renderMessages() {
 	ui.messagesBox.Refresh()
 }
 
-// messageWidget renders one message as a wrapped label.
+// messageWidget renders one message: a header line plus its rich content.
 func (ui *chatUI) messageWidget(message discord.Message) fyne.CanvasObject {
 	timestamp := message.Timestamp.Format("Jan 02 15:04")
-	text := fmt.Sprintf("[%s] %s: %s", timestamp, message.Author.Username, message.Content)
+	header := widget.NewLabel("[" + timestamp + "] " + message.Author.Username)
 
-	label := widget.NewLabel(text)
-	label.Wrapping = fyne.TextWrapWord
+	children := append([]fyne.CanvasObject{header}, messageContentWidgets(message)...)
+	children = append(children, reactionRowWidgets(message)...)
 
-	return label
+	return container.NewVBox(children...)
 }
 
 // eventLoop consumes gateway events and updates the open channel's view.
