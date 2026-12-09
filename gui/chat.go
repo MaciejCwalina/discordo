@@ -94,8 +94,13 @@ func newChatUI(window fyne.Window, logger *log.Logger, discordSession *session.S
 		ui.onChannelSelected(int(id))
 	}
 
-	sidebar := container.NewVBox(ui.guildList, ui.channelList)
-	sidebar.Resize(fyne.NewSize(240, 600))
+	// Lists report a near-zero MinSize by default, which collapses the
+	// sidebar in the border layout; pin a usable width instead.
+	sidebar := container.New(
+		splitLayout{topFraction: 0.45},
+		newMinSizeWrap(ui.guildList, fyne.NewSize(240, 120)),
+		newMinSizeWrap(ui.channelList, fyne.NewSize(240, 120)),
+	)
 
 	ui.messagesBox = container.NewVBox()
 	ui.messagesScroll = container.NewVScroll(ui.messagesBox)
@@ -112,7 +117,9 @@ func newChatUI(window fyne.Window, logger *log.Logger, discordSession *session.S
 	ui.statusLabel = widget.NewLabel("")
 	ui.statusLabel.Wrapping = fyne.TextWrapWord
 
-	center := container.NewBorder(ui.messagesScroll, container.NewVBox(composerRow, ui.statusLabel), nil, nil)
+	// The message scroll must sit in the border's center slot: top/bottom
+	// slots pack at MinSize height, which collapsed the viewport to one line.
+	center := container.NewBorder(nil, container.NewVBox(composerRow, ui.statusLabel), nil, nil, ui.messagesScroll)
 	window.SetContent(container.NewBorder(nil, nil, sidebar, nil, center))
 
 	return ui
@@ -126,6 +133,76 @@ func (ui *chatUI) start() {
 	go ui.sidebarTicker()
 
 	ui.syncSidebar()
+}
+
+// splitLayout stacks two objects vertically, giving the first one the given
+// fraction of the available height. Fyne's VBox packs children at their
+// MinSize height instead of stretching them, which left the sidebar lists
+// collapsed at the top of the window.
+type splitLayout struct {
+	topFraction float32
+}
+
+// Layout positions the two objects across the full allocated height.
+func (layout splitLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
+	if len(objects) < 2 {
+		return
+	}
+
+	topHeight := size.Height * layout.topFraction
+
+	objects[0].Move(fyne.NewPos(0, 0))
+	objects[0].Resize(fyne.NewSize(size.Width, topHeight))
+
+	objects[1].Move(fyne.NewPos(0, topHeight))
+	objects[1].Resize(fyne.NewSize(size.Width, size.Height-topHeight))
+}
+
+// MinSize sums the children's minimum sizes.
+func (layout splitLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
+	width := float32(0)
+	height := float32(0)
+
+	for _, object := range objects {
+		minSize := object.MinSize()
+		if minSize.Width > width {
+			width = minSize.Width
+		}
+
+		height += minSize.Height
+	}
+
+	return fyne.NewSize(width, height)
+}
+
+// minSizeWrap pins a minimum size on a child object. Fyne's List reports a
+// near-zero MinSize, which collapses sidebar columns in border layouts.
+type minSizeWrap struct {
+	widget.BaseWidget
+
+	inner fyne.CanvasObject
+	min   fyne.Size
+}
+
+// newMinSizeWrap wraps inner and reports min as its minimum size.
+func newMinSizeWrap(inner fyne.CanvasObject, min fyne.Size) *minSizeWrap {
+	wrap := &minSizeWrap{
+		inner: inner,
+		min:   min,
+	}
+	wrap.ExtendBaseWidget(wrap)
+
+	return wrap
+}
+
+// MinSize reports the pinned minimum instead of the inner object's.
+func (wrap *minSizeWrap) MinSize() fyne.Size {
+	return wrap.min
+}
+
+// CreateRenderer lays out the inner object at the wrap's allocated size.
+func (wrap *minSizeWrap) CreateRenderer() fyne.WidgetRenderer {
+	return widget.NewSimpleRenderer(wrap.inner)
 }
 
 // setStatus updates the status label from any goroutine.
@@ -147,6 +224,12 @@ func (ui *chatUI) syncSidebar() {
 	for _, guild := range guilds {
 		entries = append(entries, sidebarEntry{guildID: guild.ID, name: guild.Name})
 	}
+
+	// Gateway events arrive out of order; sort so the sidebar does not
+	// reshuffle under the cursor on every refresh.
+	slices.SortStableFunc(entries, func(a, b sidebarEntry) int {
+		return strings.Compare(a.name, b.name)
+	})
 
 	fyne.Do(func() {
 		ui.sidebarEntries = entries
@@ -199,6 +282,10 @@ func (ui *chatUI) onGuildSelected(index int) {
 			entries = append(entries, sidebarEntry{channelID: channel.ID, name: "# " + channel.Name})
 		}
 	}
+
+	slices.SortStableFunc(entries, func(a, b sidebarEntry) int {
+		return strings.Compare(a.name, b.name)
+	})
 
 	fyne.Do(func() {
 		ui.channelEntries = entries

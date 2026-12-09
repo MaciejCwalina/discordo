@@ -18,7 +18,13 @@ func main() {
 	window := application.NewWindow("Discord")
 	window.Resize(fyne.NewSize(1000, 650))
 
-	newLoginUI(window, logger)
+	login := newLoginUI(window, logger)
+	window.Show()
+
+	// Skip the login form when a token was saved by a previous run.
+	if savedToken := loadSavedToken(); savedToken != "" {
+		login.startConnection(savedToken)
+	}
 
 	application.Run()
 }

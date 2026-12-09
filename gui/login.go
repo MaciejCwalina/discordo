@@ -144,20 +144,34 @@ func (ui *loginUI) onConnect() {
 			token = response.Token
 		}
 
-		discordSession, discordState, err := connect(token)
-		if err != nil {
-			ui.fail(err)
-
-			return
-		}
-
-		saveToken(token)
-
-		fyne.Do(func() {
-			chat := newChatUI(ui.window, ui.logger, discordSession, discordState)
-			chat.start()
-		})
+		ui.openSession(token)
 	}()
+}
+
+// startConnection connects directly with a known token, used for the saved
+// token on startup.
+func (ui *loginUI) startConnection(token string) {
+	ui.connectButton.Disable()
+	ui.setStatus("Connecting...")
+
+	go ui.openSession(token)
+}
+
+// openSession establishes the gateway session and swaps in the chat window.
+func (ui *loginUI) openSession(token string) {
+	discordSession, discordState, err := connect(token)
+	if err != nil {
+		ui.fail(err)
+
+		return
+	}
+
+	saveToken(token)
+
+	fyne.Do(func() {
+		chat := newChatUI(ui.window, ui.logger, discordSession, discordState)
+		chat.start()
+	})
 }
 
 // fail reports an error and re-enables the connect button.
