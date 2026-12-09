@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"log"
 	"slices"
@@ -35,6 +36,10 @@ type chatUI struct {
 	events  chan gateway.Event
 	stop    chan struct{}
 
+	// sidebarSignal triggers debounced sidebar refreshes after gateway
+	// events change the guild or channel set.
+	sidebarSignal chan struct{}
+
 	guildList   *widget.List
 	channelList *widget.List
 
@@ -60,6 +65,8 @@ func newChatUI(window fyne.Window, logger *log.Logger, discordSession *session.S
 		state:   discordState,
 		events:  make(chan gateway.Event, 256),
 		stop:    make(chan struct{}),
+
+		sidebarSignal: make(chan struct{}, 8),
 	}
 
 	ui.guildList = widget.NewList(
@@ -130,7 +137,7 @@ func (ui *chatUI) start() {
 	ui.state.AddChanHandler(ui.events)
 
 	go ui.eventLoop()
-	go ui.sidebarTicker()
+	go ui.sidebarSyncLoop()
 
 	ui.syncSidebar()
 }
@@ -239,7 +246,9 @@ func (ui *chatUI) syncSidebar() {
 
 // sidebarTicker periodically re-syncs the sidebar so newly joined guilds
 // and channels appear without restarting the client.
-func (ui *chatUI) sidebarTicker() {
+// sidebarSyncLoop keeps the sidebar fresh: promptly after relevant gateway
+// events (debounced) and periodically as a backstop.
+func (ui *chatUI) sidebarSyncLoop() {
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 
@@ -249,7 +258,30 @@ func (ui *chatUI) sidebarTicker() {
 			return
 		case <-ticker.C:
 			ui.syncSidebar()
+		case <-ui.sidebarSignal:
+			// Coalesce bursts of events into a single refresh.
+			time.Sleep(300 * time.Millisecond)
+
+			draining := true
+			for draining {
+				draining = false
+				select {
+				case <-ui.sidebarSignal:
+					draining = true
+				default:
+				}
+			}
+
+			ui.syncSidebar()
 		}
+	}
+}
+
+// requestSidebarSync asks for a debounced sidebar refresh.
+func (ui *chatUI) requestSidebarSync() {
+	select {
+	case ui.sidebarSignal <- struct{}{}:
+	default:
 	}
 }
 
@@ -271,6 +303,15 @@ func (ui *chatUI) onGuildSelected(index int) {
 
 	if err != nil {
 		ui.logger.Printf("channel load failed for %v: %v", entry.guildID, err)
+	}
+
+	// A guild can arrive before its channels are cached; fall back to REST
+	// so the list is never silently empty.
+	if !entry.isDM && len(channels) == 0 && err == nil {
+		fetched, fetchErr := ui.session.Client.Channels(entry.guildID)
+		if fetchErr == nil {
+			channels = fetched
+		}
 	}
 
 	entries := make([]sidebarEntry, 0, len(channels))
@@ -311,30 +352,62 @@ func (ui *chatUI) onChannelSelected(index int) {
 	}
 
 	ui.selectedChannelID = ui.channelEntries[index].channelID
-	ui.loadMessages()
+
+	ui.showCachedMessages()
+	go ui.refreshMessages()
 }
 
-// loadMessages fetches recent history for the selected channel.
-func (ui *chatUI) loadMessages() {
+// showCachedMessages renders whatever the state cache already holds for the
+// selected channel so switching channels feels instant; a background REST
+// refresh fills in anything the cache missed.
+func (ui *chatUI) showCachedMessages() {
 	channelID := ui.selectedChannelID
 
-	go func() {
-		messages, err := ui.session.Client.Messages(channelID, 50)
-		fyne.Do(func() {
-			if err != nil {
-				ui.setStatus(fmt.Sprintf("failed to load messages: %v", err))
+	cached, err := ui.state.Cabinet.Messages(channelID)
+	if err != nil || len(cached) == 0 {
+		return
+	}
 
-				return
-			}
+	// Snowflake IDs increase over time; sorting makes the order
+	// deterministic regardless of how the store kept them.
+	slices.SortStableFunc(cached, func(a, b discord.Message) int {
+		return cmp.Compare(a.ID, b.ID)
+	})
 
-			// The API returns newest first; render oldest first.
-			ui.messages = slices.Clone(messages)
-			slices.Reverse(ui.messages)
+	fyne.Do(func() {
+		if ui.selectedChannelID != channelID {
+			return
+		}
 
-			ui.renderMessages()
-			ui.messagesScroll.ScrollToBottom()
-		})
-	}()
+		ui.messages = cached
+		ui.renderMessages()
+		ui.messagesScroll.ScrollToBottom()
+	})
+}
+
+// refreshMessages replaces the cached view with authoritative history.
+func (ui *chatUI) refreshMessages() {
+	channelID := ui.selectedChannelID
+
+	messages, err := ui.session.Client.Messages(channelID, 50)
+	fyne.Do(func() {
+		if ui.selectedChannelID != channelID {
+			return
+		}
+
+		if err != nil {
+			ui.setStatus(fmt.Sprintf("failed to load messages: %v", err))
+
+			return
+		}
+
+		// The API returns newest first; render oldest first.
+		ui.messages = slices.Clone(messages)
+		slices.Reverse(ui.messages)
+
+		ui.renderMessages()
+		ui.messagesScroll.ScrollToBottom()
+	})
 }
 
 // renderMessages rebuilds the message list widget. Must run on the UI thread.
@@ -362,6 +435,8 @@ func (ui *chatUI) messageWidget(message discord.Message) fyne.CanvasObject {
 func (ui *chatUI) eventLoop() {
 	for event := range ui.events {
 		switch typedEvent := event.(type) {
+		case *gateway.GuildCreateEvent, *gateway.ChannelCreateEvent, *gateway.GuildDeleteEvent, *gateway.ChannelDeleteEvent:
+			ui.requestSidebarSync()
 		case *gateway.MessageCreateEvent:
 			if typedEvent.ChannelID != ui.selectedChannelID {
 				continue
