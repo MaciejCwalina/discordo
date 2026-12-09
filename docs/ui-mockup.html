@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>discord-gui UI mockup</title>
+<style>
+  :root {
+    --bg-main: #313338;
+    --bg-sidebar: #2b2d31;
+    --bg-rail: #1e1f22;
+    --bg-input: #383a40;
+    --bg-hover: #3a3c42;
+    --bg-selected: #404249;
+    --text-normal: #dbdee1;
+    --text-muted: #949ba4;
+    --text-header: #f2f3f5;
+    --blurple: #5865f2;
+    --green: #23a55a;
+    --divider: #26272b;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg-main);
+    color: var(--text-normal);
+    font: 15px/1.4 "Noto Sans", "Segoe UI", system-ui, sans-serif;
+    height: 100vh;
+    display: flex;
+    overflow: hidden;
+  }
+
+  /* ── server rail ─────────────────────────────── */
+  .rail {
+    width: 64px;
+    background: var(--bg-rail);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 0;
+  }
+  .rail .server {
+    width: 44px; height: 44px;
+    border-radius: 50%;
+    background: var(--bg-selected);
+    color: var(--text-header);
+    display: flex; align-items: center; justify-content: center;
+    font-weight: 600; font-size: 14px;
+    cursor: pointer;
+  }
+  .rail .server.active { border-radius: 14px; background: var(--blurple); }
+  .rail .server.dm { border-radius: 50%; background: var(--blurple); }
+
+  /* ── channel sidebar ─────────────────────────── */
+  .sidebar {
+    width: 220px;
+    background: var(--bg-sidebar);
+    display: flex;
+    flex-direction: column;
+    border-right: 1px solid var(--divider);
+  }
+  .sidebar .home {
+    padding: 14px 16px;
+    color: var(--text-header);
+    font-weight: 600;
+    border-bottom: 1px solid var(--divider);
+  }
+  .sidebar .list { padding: 8px; overflow-y: auto; }
+  .sidebar .category {
+    padding: 12px 8px 4px;
+    color: var(--text-muted);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+  }
+  .sidebar .channel {
+    padding: 6px 8px;
+    border-radius: 4px;
+    color: var(--text-muted);
+    cursor: pointer;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .sidebar .channel:hover { background: var(--bg-hover); color: var(--text-normal); }
+  .sidebar .channel.selected { background: var(--bg-selected); color: var(--text-header); }
+  .sidebar .channel .hash { margin-right: 6px; opacity: .6; }
+
+  /* ── main column ─────────────────────────────── */
+  .main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  .main header {
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--divider);
+    color: var(--text-header);
+    font-weight: 600;
+    display: flex; align-items: center; gap: 8px;
+  }
+  .main header .topic { color: var(--text-muted); font-weight: 400; font-size: 13px; }
+
+  .messages { flex: 1; overflow-y: auto; padding: 12px 0; }
+
+  /* IRC-style single line: dim time, bold name, content */
+  .msg {
+    padding: 2px 16px;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .msg:hover { background: #2e3035; }
+  .msg .time { color: var(--text-muted); font-size: 12px; margin-right: 8px; }
+  .msg .author { color: var(--text-header); font-weight: 700; margin-right: 8px; }
+  .msg .body b { color: var(--text-header); }
+  .msg .body code {
+    background: #1e1f22;
+    padding: 1px 4px;
+    border-radius: 4px;
+    font-family: monospace;
+    font-size: 13px;
+  }
+  .msg .body .spoiler { background: #3f4147; color: transparent; border-radius: 4px; }
+  .msg .body a { color: #00a8fc; text-decoration: none; }
+  .msg .body a:hover { text-decoration: underline; }
+
+  /* inline image attachment thumbnail */
+  .msg .attach {
+    display: block;
+    margin-top: 4px;
+    max-width: 320px;
+    max-height: 200px;
+    border-radius: 6px;
+    border: 1px solid var(--divider);
+  }
+
+  /* reaction chips */
+  .reactions { display: flex; gap: 4px; margin-top: 4px; }
+  .reactions .chip {
+    background: #2b2d31;
+    border: 1px solid #26272b;
+    border-radius: 8px;
+    padding: 2px 8px;
+    font-size: 13px;
+    cursor: pointer;
+  }
+  .reactions .chip.mine { background: rgba(88,101,242,.15); border-color: var(--blurple); }
+
+  /* embed card */
+  .embed {
+    display: flex;
+    margin-top: 6px;
+    max-width: 520px;
+    background: #2b2d31;
+    border-radius: 6px;
+    overflow: hidden;
+  }
+  .embed .accent { width: 4px; background: #5865f2; }
+  .embed .content { padding: 10px 14px; min-width: 0; }
+  .embed .title { color: #00a8fc; font-weight: 600; margin-bottom: 4px; }
+  .embed .desc { color: var(--text-normal); font-size: 13px; margin-bottom: 6px; }
+  .embed .thumb { max-width: 80px; max-height: 80px; border-radius: 4px; }
+  .embed .footer { color: var(--text-muted); font-size: 12px; margin-top: 6px; }
+
+  /* typing indicator */
+  .typing { padding: 4px 16px; color: var(--text-muted); font-size: 13px; height: 24px; }
+
+  /* composer */
+  .composer { padding: 0 16px 20px; }
+  .composer .box {
+    background: var(--bg-input);
+    border-radius: 8px;
+    display: flex;
+    align-items: center;
+    padding: 10px 12px;
+    gap: 8px;
+  }
+  .composer input {
+    flex: 1;
+    background: transparent;
+    border: none;
+    outline: none;
+    color: var(--text-normal);
+    font: inherit;
+  }
+  .composer button {
+    background: var(--blurple);
+    color: white;
+    border: none;
+    border-radius: 6px;
+    padding: 6px 14px;
+    cursor: pointer;
+    font-weight: 600;
+  }
+
+  /* ── member list ─────────────────────────────── */
+  .members {
+    width: 200px;
+    background: var(--bg-sidebar);
+    border-left: 1px solid var(--divider);
+    padding: 12px 8px;
+    overflow-y: auto;
+  }
+  .members .category {
+    color: var(--text-muted);
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    padding: 8px;
+  }
+  .members .member {
+    display: flex; align-items: center; gap: 8px;
+    padding: 5px 8px; border-radius: 4px;
+    color: var(--text-muted); cursor: pointer;
+  }
+  .members .member:hover { background: var(--bg-hover); }
+  .members .avatar {
+    width: 28px; height: 28px; border-radius: 50%;
+    background: var(--bg-selected); position: relative;
+  }
+  .members .avatar.online::after {
+    content: ""; position: absolute; right: -2px; bottom: -2px;
+    width: 10px; height: 10px; border-radius: 50%;
+    background: var(--green); border: 2px solid var(--bg-sidebar);
+  }
+</style>
+</head>
+<body>
+
+  <nav class="rail">
+    <div class="server dm">DM</div>
+    <div class="server">BY</div>
+    <div class="server">GSD</div>
+    <div class="server">FAA</div>
+    <div class="server">EX</div>
+  </nav>
+
+  <aside class="sidebar">
+    <div class="home">Direct Messages</div>
+    <div class="list">
+      <div class="category">Direct messages</div>
+      <div class="channel selected"><span class="hash">@</span>nexus4880</div>
+      <div class="channel"><span class="hash">@</span>mtene</div>
+      <div class="channel"><span class="hash">@</span>bojo_1337</div>
+      <div class="category">Servers</div>
+      <div class="channel"><span class="hash">#</span>memeski</div>
+      <div class="channel"><span class="hash">#</span>informatyka</div>
+      <div class="channel"><span class="hash">🔊</span>ogólny</div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header># memeski <span class="topic">— memy i nic więcej</span></header>
+
+    <div class="messages">
+      <div class="msg">
+        <span class="time">10:53 AM</span><span class="author">UbiquitiHater</span><span class="body">Like i said fan out sub agents and what does it do? it does it itself i just dont know i tried being verbose doesnt work they just fuck up</span>
+      </div>
+
+      <div class="msg">
+        <span class="time">10:55 AM</span><span class="author">nexus4880</span><span class="body">that is <b>exactly</b> what i was talking about, use <code>go build ./gui</code> and stop guessing</span>
+        <div class="reactions">
+          <span class="chip mine">😂 3</span>
+          <span class="chip">👍 1</span>
+        </div>
+      </div>
+
+      <div class="msg">
+        <span class="time">11:02 AM</span><span class="author">gordonfreeman7489</span><span class="body">screenshot of the thing i made<span class="attach" style="display:inline-block;width:320px;height:180px;background:linear-gradient(135deg,#3b3d44,#26272b);"></span></span>
+      </div>
+
+      <div class="msg">
+        <span class="time">11:15 AM</span><span class="author">nexus4880</span><span class="body">look at this</span>
+        <div class="embed">
+          <div class="accent"></div>
+          <div class="content">
+            <div class="title">Kingston Fury Beast 16GB DDR4 CL18 Desktop Memory</div>
+            <div class="desc">The Kingston FURY Beast DDR4 provides a powerful performance boost for gaming, video editing and more.</div>
+            <span class="thumb" style="display:inline-block;width:80px;height:80px;background:linear-gradient(135deg,#4a4c54,#2b2d31);border-radius:4px;"></span>
+            <div class="footer">amazon.com</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="msg">
+        <span class="time">11:20 AM</span><span class="author">mtene</span><span class="body">xdd <span class="spoiler">secret spoiler text here</span> <a href="#">https://example.com/link</a></span>
+      </div>
+    </div>
+
+    <div class="typing">nexus4880 is typing…</div>
+
+    <div class="composer">
+      <div class="box">
+        <input placeholder="Message #memeski">
+        <button>Send</button>
+      </div>
+    </div>
+  </main>
+
+  <aside class="members">
+    <div class="category">Online — 4</div>
+    <div class="member"><span class="avatar online"></span>UbiquitiHater</div>
+    <div class="member"><span class="avatar online"></span>nexus4880</div>
+    <div class="member"><span class="avatar"></span>mtene</div>
+    <div class="member"><span class="avatar"></span>bojo_1337</div>
+  </aside>
+
+</body>
+</html>

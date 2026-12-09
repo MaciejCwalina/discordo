@@ -41,14 +41,16 @@ type chatUI struct {
 	// events change the guild or channel set.
 	sidebarSignal chan struct{}
 
-	guildList   *widget.List
+	rail        *serverRail
 	channelList *widget.List
+	members     *memberList
 
 	sidebarEntries []sidebarEntry
 	channelEntries []sidebarEntry
 
 	selectedChannelID discord.ChannelID
 	selectedGuild     sidebarEntry
+	selectedRailIndex int
 
 	// reactions holds per-message reaction counts fed by gateway events.
 	reactions *reactionStore
@@ -59,6 +61,7 @@ type chatUI struct {
 
 	composerEntry *widget.Entry
 	statusLabel   *widget.Label
+	headerLabel   *widget.Label
 }
 
 // newChatUI builds the main window layout around an established session.
@@ -75,21 +78,10 @@ func newChatUI(window fyne.Window, logger *log.Logger, discordSession *session.S
 		sidebarSignal: make(chan struct{}, 8),
 	}
 
-	ui.guildList = widget.NewList(
-		func() int { return len(ui.sidebarEntries) },
-		func() fyne.CanvasObject { return widget.NewLabel("") },
-		func(id widget.ListItemID, item fyne.CanvasObject) {
-			label, ok := item.(*widget.Label)
-			if !ok || int(id) >= len(ui.sidebarEntries) {
-				return
-			}
+	ui.rail = newServerRail()
+	ui.rail.SetOnSelected(ui.onGuildSelected)
 
-			label.SetText(ui.sidebarEntries[id].name)
-		},
-	)
-	ui.guildList.OnSelected = func(id widget.ListItemID) {
-		ui.onGuildSelected(int(id))
-	}
+	ui.members = newMemberList(discordState)
 
 	ui.channelList = widget.NewList(
 		func() int { return len(ui.channelEntries) },
@@ -109,11 +101,8 @@ func newChatUI(window fyne.Window, logger *log.Logger, discordSession *session.S
 
 	// Lists report a near-zero MinSize by default, which collapses the
 	// sidebar in the border layout; pin a usable width instead.
-	sidebar := container.New(
-		splitLayout{topFraction: 0.45},
-		newMinSizeWrap(ui.guildList, fyne.NewSize(240, 120)),
-		newMinSizeWrap(ui.channelList, fyne.NewSize(240, 120)),
-	)
+	sidebar := newMinSizeWrap(ui.channelList, fyne.NewSize(240, 120))
+	leftColumn := container.NewBorder(nil, nil, ui.rail, nil, sidebar)
 
 	ui.messagesBox = container.NewVBox()
 	ui.messagesScroll = container.NewVScroll(ui.messagesBox)
@@ -130,10 +119,13 @@ func newChatUI(window fyne.Window, logger *log.Logger, discordSession *session.S
 	ui.statusLabel = widget.NewLabel("")
 	ui.statusLabel.Wrapping = fyne.TextWrapWord
 
+	ui.headerLabel = widget.NewLabel("")
+	headerBar := container.NewPadded(ui.headerLabel)
+
 	// The message scroll must sit in the border's center slot: top/bottom
 	// slots pack at MinSize height, which collapsed the viewport to one line.
-	center := container.NewBorder(nil, container.NewVBox(composerRow, ui.statusLabel), nil, nil, ui.messagesScroll)
-	window.SetContent(container.NewBorder(nil, nil, sidebar, nil, center))
+	center := container.NewBorder(headerBar, container.NewVBox(composerRow, ui.statusLabel), nil, nil, ui.messagesScroll)
+	window.SetContent(container.NewBorder(nil, nil, leftColumn, ui.members, center))
 
 	return ui
 }
@@ -150,46 +142,6 @@ func (ui *chatUI) start() {
 	go startReconnectWatchdog(func() *session.Session { return ui.session }, ui.setStatus, ui.logger, ui.stop)
 
 	ui.syncSidebar()
-}
-
-// splitLayout stacks two objects vertically, giving the first one the given
-// fraction of the available height. Fyne's VBox packs children at their
-// MinSize height instead of stretching them, which left the sidebar lists
-// collapsed at the top of the window.
-type splitLayout struct {
-	topFraction float32
-}
-
-// Layout positions the two objects across the full allocated height.
-func (layout splitLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
-	if len(objects) < 2 {
-		return
-	}
-
-	topHeight := size.Height * layout.topFraction
-
-	objects[0].Move(fyne.NewPos(0, 0))
-	objects[0].Resize(fyne.NewSize(size.Width, topHeight))
-
-	objects[1].Move(fyne.NewPos(0, topHeight))
-	objects[1].Resize(fyne.NewSize(size.Width, size.Height-topHeight))
-}
-
-// MinSize sums the children's minimum sizes.
-func (layout splitLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
-	width := float32(0)
-	height := float32(0)
-
-	for _, object := range objects {
-		minSize := object.MinSize()
-		if minSize.Width > width {
-			width = minSize.Width
-		}
-
-		height += minSize.Height
-	}
-
-	return fyne.NewSize(width, height)
 }
 
 // minSizeWrap pins a minimum size on a child object. Fyne's List reports a
@@ -248,9 +200,17 @@ func (ui *chatUI) syncSidebar() {
 		return strings.Compare(a.name, b.name)
 	})
 
+	railEntries := make([]railEntry, 0, len(entries))
+	for _, entry := range entries {
+		railEntries = append(railEntries, railEntry{IsDM: entry.isDM, Name: entry.name, GuildID: entry.guildID})
+	}
+
 	fyne.Do(func() {
 		ui.sidebarEntries = entries
-		ui.guildList.Refresh()
+		ui.rail.SetEntries(railEntries)
+		if ui.selectedRailIndex >= 0 {
+			ui.rail.SetSelectedIndex(ui.selectedRailIndex)
+		}
 	})
 }
 
@@ -303,6 +263,17 @@ func (ui *chatUI) onGuildSelected(index int) {
 
 	entry := ui.sidebarEntries[index]
 	ui.selectedGuild = entry
+
+	ui.selectedRailIndex = index
+	ui.rail.SetSelectedIndex(index)
+
+	if entry.isDM {
+		ui.members.SetGuild(0)
+	} else {
+		ui.members.SetGuild(entry.guildID)
+	}
+
+	go ui.members.Refresh()
 
 	var channels []discord.Channel
 	var err error
@@ -365,12 +336,48 @@ func (ui *chatUI) applyChannelEntries(entry sidebarEntry, channels []discord.Cha
 // dmChannelName renders a recipient's name for a DM channel row.
 func dmChannelName(channel discord.Channel) string {
 	if len(channel.DMRecipients) > 0 {
-		recipient := channel.DMRecipients[0]
-
-		return recipient.Username
+		return "@" + channel.DMRecipients[0].Username
 	}
 
-	return "Direct Message"
+	return "@Direct Message"
+}
+
+// updateHeader refreshes the channel header from the state cache.
+func (ui *chatUI) updateHeader() {
+	channelID := ui.selectedChannelID
+	if channelID == 0 {
+		fyne.Do(func() {
+			ui.headerLabel.SetText("")
+		})
+
+		return
+	}
+
+	channel, err := ui.state.Channel(channelID)
+	if err != nil {
+		return
+	}
+
+	isDM := channel.Type == discord.DirectMessage
+
+	name := channel.Name
+	if isDM && len(channel.DMRecipients) > 0 {
+		name = channel.DMRecipients[0].Username
+	}
+
+	prefix := "# "
+	if isDM {
+		prefix = "@ "
+	}
+
+	text := prefix + name
+	if channel.Topic != "" {
+		text += "  —  " + channel.Topic
+	}
+
+	fyne.Do(func() {
+		ui.headerLabel.SetText(text)
+	})
 }
 
 // onChannelSelected switches the message view to the chosen channel.
@@ -380,6 +387,7 @@ func (ui *chatUI) onChannelSelected(index int) {
 	}
 
 	ui.selectedChannelID = ui.channelEntries[index].channelID
+	ui.updateHeader()
 
 	ui.showCachedMessages()
 	go ui.refreshMessages()
@@ -467,14 +475,24 @@ func (ui *chatUI) messageWidget(message discord.Message) fyne.CanvasObject {
 	line.Segments = append(line.Segments, inlineSegments(message.Content)...)
 	line.Wrapping = fyne.TextWrapWord
 
-	below := ui.reactionRowWidgets(message)
-	below = append(below, messageImageWidgets(message)...)
-	below = append(below, embedWidgets(message.Embeds)...)
-	if len(below) == 0 {
+	reactions := ui.reactionRowWidgets(message)
+	images := messageImageWidgets(message)
+	embeds := embedWidgets(message.Embeds)
+
+	extra := []fyne.CanvasObject{}
+	if len(reactions) > 0 || len(images) > 0 {
+		// HBox pins children to their minimum widths so images and chips
+		// stay left-aligned instead of being stretched across the column.
+		extra = append(extra, container.NewHBox(append(reactions, images...)...))
+	}
+	if len(embeds) > 0 {
+		extra = append(extra, container.NewVBox(embeds...))
+	}
+	if len(extra) == 0 {
 		return line
 	}
 
-	return container.NewBorder(nil, container.NewVBox(below...), nil, nil, line)
+	return container.NewBorder(nil, container.NewVBox(extra...), nil, nil, line)
 }
 
 // eventLoop consumes gateway events and updates the open channel's view.

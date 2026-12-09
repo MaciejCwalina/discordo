@@ -39,24 +39,36 @@ func imageWidgetFor(url string) fyne.CanvasObject {
 		return nil
 	}
 
-	imageCache.mutex.Lock()
-	cached, found := imageCache.entries[url]
-	imageCache.mutex.Unlock()
+	cached, found := lookupCachedImage(url)
 
-	if found {
-		return cached
+	if !found {
+		cached = &canvas.Image{FillMode: canvas.ImageFillContain}
+		storeCachedImage(url, cached)
+
+		go fetchImageInto(cached, url)
 	}
 
-	placeholder := &canvas.Image{FillMode: canvas.ImageFillContain}
-	placeholder.Resize(fyne.NewSize(imageMaxDimension, 180))
+	// The raw canvas.Image reports a near-zero MinSize until an image loads;
+	// pin the thumbnail box so layout stays stable.
+	return newMinSizeWrap(cached, fyne.NewSize(imageMaxDimension, 200))
+}
 
+// lookupCachedImage returns the cached widget for url, if any.
+func lookupCachedImage(url string) (*canvas.Image, bool) {
 	imageCache.mutex.Lock()
-	imageCache.entries[url] = placeholder
-	imageCache.mutex.Unlock()
+	defer imageCache.mutex.Unlock()
 
-	go fetchImageInto(placeholder, url)
+	cached, found := imageCache.entries[url]
 
-	return placeholder
+	return cached, found
+}
+
+// storeCachedImage records widget under url for later reuse.
+func storeCachedImage(url string, widget *canvas.Image) {
+	imageCache.mutex.Lock()
+	defer imageCache.mutex.Unlock()
+
+	imageCache.entries[url] = widget
 }
 
 // fetchImageInto downloads url, decodes and downscales it, then installs the
