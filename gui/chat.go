@@ -137,12 +137,16 @@ func newChatUI(window fyne.Window, logger *log.Logger, discordSession *session.S
 	return ui
 }
 
-// start begins event processing and the sidebar refresh ticker.
+// start begins event processing, scrollback polling, the reconnect
+// watchdog and the sidebar refresh ticker.
 func (ui *chatUI) start() {
 	ui.state.AddChanHandler(ui.events)
 
 	go ui.eventLoop()
 	go ui.sidebarSyncLoop()
+
+	ui.startScrollback()
+	go startReconnectWatchdog(func() *session.Session { return ui.session }, ui.setStatus, ui.logger, ui.stop)
 
 	ui.syncSidebar()
 }
@@ -458,6 +462,30 @@ func (ui *chatUI) messageWidget(message discord.Message) fyne.CanvasObject {
 func (ui *chatUI) eventLoop() {
 	for event := range ui.events {
 		switch typedEvent := event.(type) {
+		case *gateway.MessageReactionAddEvent:
+			if typedEvent.ChannelID != ui.selectedChannelID {
+				continue
+			}
+
+			reactionMessageID := typedEvent.MessageID
+			reactionEmoji := string(typedEvent.Emoji.APIString())
+			fyne.Do(func() {
+				ui.reactions.add(reactionMessageID, reactionEmoji)
+				ui.renderMessages()
+			})
+		case *gateway.MessageReactionRemoveEvent:
+			if typedEvent.ChannelID != ui.selectedChannelID {
+				continue
+			}
+
+			removedMessageID := typedEvent.MessageID
+			removedEmoji := string(typedEvent.Emoji.APIString())
+			fyne.Do(func() {
+				ui.reactions.remove(removedMessageID, removedEmoji)
+				ui.renderMessages()
+			})
+		case *gateway.TypingStartEvent:
+			ui.handleTypingEvent(*typedEvent)
 		case *gateway.GuildCreateEvent, *gateway.ChannelCreateEvent, *gateway.GuildDeleteEvent, *gateway.ChannelDeleteEvent:
 			ui.requestSidebarSync()
 		case *gateway.MessageCreateEvent:

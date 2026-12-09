@@ -11,6 +11,7 @@ import (
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/widget"
 
+	"github.com/ayn2op/arikawa/v3/api"
 	discohttp "github.com/ayn2op/discordo/internal/http"
 )
 
@@ -55,13 +56,18 @@ func saveToken(token string) {
 
 // loginUI is the sign-in screen shown before a session exists.
 type loginUI struct {
-	window        fyne.Window
-	logger        *log.Logger
-	tokenEntry    *widget.Entry
-	emailEntry    *widget.Entry
-	passwordEntry *widget.Entry
-	statusLabel   *widget.Label
-	connectButton *widget.Button
+	window             fyne.Window
+	logger             *log.Logger
+	tokenEntry         *widget.Entry
+	emailEntry         *widget.Entry
+	passwordEntry      *widget.Entry
+	codeEntry          *widget.Entry
+	statusLabel        *widget.Label
+	connectButton      *widget.Button
+	submitCodeButton   *widget.Button
+	mfaTicket          string
+	mfaLoginInstanceID string
+	mfaViaSMS          bool
 }
 
 // newLoginUI installs the login form as the window content.
@@ -83,10 +89,14 @@ func newLoginUI(window fyne.Window, logger *log.Logger) *loginUI {
 	ui.passwordEntry = widget.NewPasswordEntry()
 	ui.passwordEntry.SetPlaceHolder("Password")
 
+	ui.codeEntry = widget.NewEntry()
+	ui.codeEntry.SetPlaceHolder("Verification code")
+
 	ui.statusLabel = widget.NewLabel("")
 	ui.statusLabel.Wrapping = fyne.TextWrapWord
 
 	ui.connectButton = widget.NewButton("Connect", ui.onConnect)
+	ui.submitCodeButton = widget.NewButton("Submit", ui.onSubmitCode)
 
 	form := container.NewVBox(
 		widget.NewLabel("Sign in to Discord"),
@@ -136,7 +146,7 @@ func (ui *loginUI) onConnect() {
 			}
 
 			if response.MFA {
-				ui.fail(fmt.Errorf("MFA required; use a token for now"))
+				ui.enterMFAMode(client, response)
 
 				return
 			}
@@ -145,6 +155,72 @@ func (ui *loginUI) onConnect() {
 		}
 
 		ui.openSession(token)
+	}()
+}
+
+// enterMFAMode swaps the form for a verification-code prompt. It is called
+// from the login goroutine, so all UI mutations go through fyne.Do.
+func (ui *loginUI) enterMFAMode(client *api.Client, response *api.LoginResponse) {
+	ui.mfaTicket = response.Ticket
+	ui.mfaLoginInstanceID = response.LoginInstanceID
+	ui.mfaViaSMS = response.SMS
+
+	prompt := "Enter the 6-digit code from your authenticator app."
+	if ui.mfaViaSMS {
+		phone, err := client.SendMFASMS(ui.mfaTicket)
+		if err != nil {
+			ui.fail(fmt.Errorf("send sms code: %w", err))
+
+			return
+		}
+
+		prompt = fmt.Sprintf("Enter the code sent to %s.", phone)
+	}
+
+	ui.codeEntry.SetText("")
+
+	fyne.Do(func() {
+		form := container.NewVBox(
+			widget.NewLabel(prompt),
+			ui.codeEntry,
+			ui.submitCodeButton,
+			ui.statusLabel,
+		)
+
+		ui.window.SetContent(container.NewCenter(form))
+		ui.submitCodeButton.Enable()
+	})
+}
+
+// onSubmitCode verifies the entered MFA code in the background.
+func (ui *loginUI) onSubmitCode() {
+	code := strings.TrimSpace(ui.codeEntry.Text)
+	if code == "" {
+		ui.setStatus("Enter the verification code.")
+
+		return
+	}
+
+	ui.submitCodeButton.Disable()
+	ui.setStatus("Verifying...")
+
+	go func() {
+		client := discohttp.NewClient("")
+
+		var response *api.LoginResponse
+		var err error
+		if ui.mfaViaSMS {
+			response, err = client.SMS(code, ui.mfaTicket, ui.mfaLoginInstanceID)
+		} else {
+			response, err = client.TOTP(code, ui.mfaTicket, ui.mfaLoginInstanceID)
+		}
+		if err != nil {
+			ui.fail(fmt.Errorf("mfa: %w", err))
+
+			return
+		}
+
+		ui.openSession(response.Token)
 	}()
 }
 
@@ -174,11 +250,13 @@ func (ui *loginUI) openSession(token string) {
 	})
 }
 
-// fail reports an error and re-enables the connect button.
+// fail reports an error and re-enables the visible login buttons so the user
+// can retry.
 func (ui *loginUI) fail(err error) {
 	ui.logger.Printf("login failed: %v", err)
 	ui.setStatus(fmt.Sprintf("Failed: %v", err))
 	fyne.Do(func() {
 		ui.connectButton.Enable()
+		ui.submitCodeButton.Enable()
 	})
 }
