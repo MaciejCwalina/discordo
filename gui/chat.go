@@ -70,7 +70,7 @@ func newChatUI(window fyne.Window, logger *log.Logger, discordSession *session.S
 		events:  make(chan gateway.Event, 256),
 		stop:    make(chan struct{}),
 
-		reactions: newReactionStore(),
+		reactions:     newReactionStore(),
 		sidebarSignal: make(chan struct{}, 8),
 	}
 
