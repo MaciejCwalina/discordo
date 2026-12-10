@@ -2,304 +2,124 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>discord-gui UI mockup</title>
+<title>discord-gui UI mockup — buffer / IRC</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&amp;display=swap" rel="stylesheet">
 <style>
-  :root {
-    --bg-main: #313338;
-    --bg-sidebar: #2b2d31;
-    --bg-rail: #1e1f22;
-    --bg-input: #383a40;
-    --bg-hover: #3a3c42;
-    --bg-selected: #404249;
-    --text-normal: #dbdee1;
-    --text-muted: #949ba4;
-    --text-header: #f2f3f5;
-    --blurple: #5865f2;
-    --green: #23a55a;
-    --divider: #26272b;
-  }
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  body {
-    background: var(--bg-main);
-    color: var(--text-normal);
-    font: 15px/1.4 "Noto Sans", "Segoe UI", system-ui, sans-serif;
-    height: 100vh;
-    display: flex;
-    overflow: hidden;
-  }
-
-  /* ── server rail ─────────────────────────────── */
-  .rail {
-    width: 64px;
-    background: var(--bg-rail);
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 10px;
-    padding: 12px 0;
-  }
-  .rail .server {
-    width: 44px; height: 44px;
-    border-radius: 50%;
-    background: var(--bg-selected);
-    color: var(--text-header);
-    display: flex; align-items: center; justify-content: center;
-    font-weight: 600; font-size: 14px;
-    cursor: pointer;
-  }
-  .rail .server.active { border-radius: 14px; background: var(--blurple); }
-  .rail .server.dm { border-radius: 50%; background: var(--blurple); }
-
-  /* ── channel sidebar ─────────────────────────── */
-  .sidebar {
-    width: 220px;
-    background: var(--bg-sidebar);
-    display: flex;
-    flex-direction: column;
-    border-right: 1px solid var(--divider);
-  }
-  .sidebar .home {
-    padding: 14px 16px;
-    color: var(--text-header);
-    font-weight: 600;
-    border-bottom: 1px solid var(--divider);
-  }
-  .sidebar .list { padding: 8px; overflow-y: auto; }
-  .sidebar .category {
-    padding: 12px 8px 4px;
-    color: var(--text-muted);
-    font-size: 11px;
-    font-weight: 700;
-    letter-spacing: .04em;
-    text-transform: uppercase;
-  }
-  .sidebar .channel {
-    padding: 6px 8px;
-    border-radius: 4px;
-    color: var(--text-muted);
-    cursor: pointer;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .sidebar .channel:hover { background: var(--bg-hover); color: var(--text-normal); }
-  .sidebar .channel.selected { background: var(--bg-selected); color: var(--text-header); }
-  .sidebar .channel .hash { margin-right: 6px; opacity: .6; }
-
-  /* ── main column ─────────────────────────────── */
-  .main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
-  .main header {
-    padding: 12px 16px;
-    border-bottom: 1px solid var(--divider);
-    color: var(--text-header);
-    font-weight: 600;
-    display: flex; align-items: center; gap: 8px;
-  }
-  .main header .topic { color: var(--text-muted); font-weight: 400; font-size: 13px; }
-
-  .messages { flex: 1; overflow-y: auto; padding: 12px 0; }
-
-  /* IRC-style single line: dim time, bold name, content */
-  .msg {
-    padding: 2px 16px;
-    white-space: pre-wrap;
-    word-break: break-word;
-  }
-  .msg:hover { background: #2e3035; }
-  .msg .time { color: var(--text-muted); font-size: 12px; margin-right: 8px; }
-  .msg .author { color: var(--text-header); font-weight: 700; margin-right: 8px; }
-  .msg .body b { color: var(--text-header); }
-  .msg .body code {
-    background: #1e1f22;
-    padding: 1px 4px;
-    border-radius: 4px;
-    font-family: monospace;
-    font-size: 13px;
-  }
-  .msg .body .spoiler { background: #3f4147; color: transparent; border-radius: 4px; }
-  .msg .body a { color: #00a8fc; text-decoration: none; }
-  .msg .body a:hover { text-decoration: underline; }
-
-  /* inline image attachment thumbnail */
-  .msg .attach {
-    display: block;
-    margin-top: 4px;
-    max-width: 320px;
-    max-height: 200px;
-    border-radius: 6px;
-    border: 1px solid var(--divider);
-  }
-
-  /* reaction chips */
-  .reactions { display: flex; gap: 4px; margin-top: 4px; }
-  .reactions .chip {
-    background: #2b2d31;
-    border: 1px solid #26272b;
-    border-radius: 8px;
-    padding: 2px 8px;
-    font-size: 13px;
-    cursor: pointer;
-  }
-  .reactions .chip.mine { background: rgba(88,101,242,.15); border-color: var(--blurple); }
-
-  /* embed card */
-  .embed {
-    display: flex;
-    margin-top: 6px;
-    max-width: 520px;
-    background: #2b2d31;
-    border-radius: 6px;
-    overflow: hidden;
-  }
-  .embed .accent { width: 4px; background: #5865f2; }
-  .embed .content { padding: 10px 14px; min-width: 0; }
-  .embed .title { color: #00a8fc; font-weight: 600; margin-bottom: 4px; }
-  .embed .desc { color: var(--text-normal); font-size: 13px; margin-bottom: 6px; }
-  .embed .thumb { max-width: 80px; max-height: 80px; border-radius: 4px; }
-  .embed .footer { color: var(--text-muted); font-size: 12px; margin-top: 6px; }
-
-  /* typing indicator */
-  .typing { padding: 4px 16px; color: var(--text-muted); font-size: 13px; height: 24px; }
-
-  /* composer */
-  .composer { padding: 0 16px 20px; }
-  .composer .box {
-    background: var(--bg-input);
-    border-radius: 8px;
-    display: flex;
-    align-items: center;
-    padding: 10px 12px;
-    gap: 8px;
-  }
-  .composer input {
-    flex: 1;
-    background: transparent;
-    border: none;
-    outline: none;
-    color: var(--text-normal);
-    font: inherit;
-  }
-  .composer button {
-    background: var(--blurple);
-    color: white;
-    border: none;
-    border-radius: 6px;
-    padding: 6px 14px;
-    cursor: pointer;
-    font-weight: 600;
-  }
-
-  /* ── member list ─────────────────────────────── */
-  .members {
-    width: 200px;
-    background: var(--bg-sidebar);
-    border-left: 1px solid var(--divider);
-    padding: 12px 8px;
-    overflow-y: auto;
-  }
-  .members .category {
-    color: var(--text-muted);
-    font-size: 11px;
-    font-weight: 700;
-    text-transform: uppercase;
-    padding: 8px;
-  }
-  .members .member {
-    display: flex; align-items: center; gap: 8px;
-    padding: 5px 8px; border-radius: 4px;
-    color: var(--text-muted); cursor: pointer;
-  }
-  .members .member:hover { background: var(--bg-hover); }
-  .members .avatar {
-    width: 28px; height: 28px; border-radius: 50%;
-    background: var(--bg-selected); position: relative;
-  }
-  .members .avatar.online::after {
-    content: ""; position: absolute; right: -2px; bottom: -2px;
-    width: 10px; height: 10px; border-radius: 50%;
-    background: var(--green); border: 2px solid var(--bg-sidebar);
-  }
+body{margin:0;background:#0e1013}
+a{color:#7cc7ff}a:hover{color:#b3ddff}
+button{font:inherit;color:inherit;cursor:pointer}
+@media (max-width: 900px){.nicks{display:none !important}}
+@media (max-width: 680px){.buffers{display:none !important}}
 </style>
 </head>
 <body>
+<div style="width: 100%; height: 100vh; display: flex; flex-direction: column; background: #0e1013; color: #d4d7dd; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 13px; line-height: 1.6; overflow: hidden">
 
-  <nav class="rail">
-    <div class="server dm">DM</div>
-    <div class="server">BY</div>
-    <div class="server">GSD</div>
-    <div class="server">FAA</div>
-    <div class="server">EX</div>
+  <!-- top bar: open buffers as tabs -->
+  <nav aria-label="Open buffers" style="height: 36px; flex-shrink: 0; background: #14171c; border-bottom: 1px solid #23272f; display: flex; align-items: stretch; overflow: hidden">
+    <button style="border: 0; border-right: 1px solid #23272f; background: transparent; padding: 0 14px; color: #8b919c">1 <span style="color: #d4d7dd">home</span></button>
+    <button aria-current="page" style="border: 0; border-right: 1px solid #23272f; border-bottom: 2px solid #e0b43a; background: #0e1013; padding: 0 14px; color: #8b919c">2 <span style="color: #ffffff; font-weight: 700">#go-dev</span></button>
+    <button style="border: 0; border-right: 1px solid #23272f; background: transparent; padding: 0 14px; color: #8b919c">3 <span style="color: #e0b43a; font-weight: 700">#help</span> <span style="color: #f2797e">(2)</span></button>
+    <button style="border: 0; border-right: 1px solid #23272f; background: transparent; padding: 0 14px; color: #8b919c">4 <span style="color: #7fd1a8">@ana</span></button>
+    <button style="border: 0; border-right: 1px solid #23272f; background: transparent; padding: 0 14px; color: #8b919c">5 <span style="color: #d4d7dd">#showcase</span></button>
+    <span style="flex: 1"></span>
+    <span style="display: flex; align-items: center; padding: 0 14px; color: #8b919c">Alt+1…9 switch · Ctrl+K jump</span>
   </nav>
 
-  <aside class="sidebar">
-    <div class="home">Direct Messages</div>
-    <div class="list">
-      <div class="category">Direct messages</div>
-      <div class="channel selected"><span class="hash">@</span>nexus4880</div>
-      <div class="channel"><span class="hash">@</span>mtene</div>
-      <div class="channel"><span class="hash">@</span>bojo_1337</div>
-      <div class="category">Servers</div>
-      <div class="channel"><span class="hash">#</span>memeski</div>
-      <div class="channel"><span class="hash">#</span>informatyka</div>
-      <div class="channel"><span class="hash">🔊</span>ogólny</div>
-    </div>
-  </aside>
+  <div style="flex: 1; min-height: 0; display: flex">
 
-  <main class="main">
-    <header># memeski <span class="topic">— memy i nic więcej</span></header>
+    <!-- buffer tree -->
+    <aside class="buffers" aria-label="Servers and channels" style="width: 220px; flex-shrink: 0; background: #111419; border-right: 1px solid #23272f; padding: 10px 0; display: flex; flex-direction: column; overflow: hidden">
+      <div style="padding: 0 12px 6px; color: #8b919c">─ direct</div>
+      <a href="#" style="padding: 0 12px 0 20px; color: #7fd1a8; text-decoration: none">@ana</a>
+      <a href="#" style="padding: 0 12px 0 20px; color: #8b919c; text-decoration: none">@tomek</a>
+      <div style="padding: 10px 12px 6px; color: #8b919c">─ Gophers</div>
+      <a href="#" style="padding: 0 12px 0 20px; color: #8b919c; text-decoration: none">#announcements</a>
+      <a href="#" style="padding: 0 12px 0 20px; color: #d4d7dd; text-decoration: none">#general</a>
+      <a href="#" aria-current="page" style="padding: 0 12px 0 14px; background: #1f2530; color: #ffffff; font-weight: 700; text-decoration: none; border-left: 2px solid #e0b43a; margin-left: 4px">#go-dev</a>
+      <a href="#" style="padding: 0 12px 0 20px; color: #d4d7dd; font-weight: 700; text-decoration: none">#showcase</a>
+      <a href="#" style="padding: 0 12px 0 20px; color: #e0b43a; font-weight: 700; text-decoration: none">#help <span style="color: #f2797e">2</span></a>
+      <a href="#" style="padding: 0 12px 0 20px; color: #8b919c; text-decoration: none">#off-topic</a>
+      <div style="padding: 10px 12px 6px; color: #8b919c">─ Fyne Toolkit</div>
+      <a href="#" style="padding: 0 12px 0 20px; color: #8b919c; text-decoration: none">#general</a>
+      <a href="#" style="padding: 0 12px 0 20px; color: #8b919c; text-decoration: none">#widgets</a>
+      <div style="padding: 10px 12px 6px; color: #8b919c">+ Rust PL <span style="color: #f2797e">3</span></div>
+      <div style="padding: 0 12px 6px; color: #8b919c">+ Linux Gaming</div>
+      <div style="padding: 0 12px 6px; color: #8b919c">+ Homelab</div>
+    </aside>
 
-    <div class="messages">
-      <div class="msg">
-        <span class="time">10:53 AM</span><span class="author">UbiquitiHater</span><span class="body">Like i said fan out sub agents and what does it do? it does it itself i just dont know i tried being verbose doesnt work they just fuck up</span>
-      </div>
+    <!-- message buffer -->
+    <main style="flex: 1; min-width: 0; display: flex; flex-direction: column">
+      <div style="flex-shrink: 0; padding: 6px 16px; border-bottom: 1px solid #1c2027; color: #8b919c; white-space: nowrap; overflow: hidden; text-overflow: ellipsis"><span style="color: #e0b43a">topic</span> Go questions, code review, and toolchain talk. Paste code in fenced blocks.</div>
 
-      <div class="msg">
-        <span class="time">10:55 AM</span><span class="author">nexus4880</span><span class="body">that is <b>exactly</b> what i was talking about, use <code>go build ./gui</code> and stop guessing</span>
-        <div class="reactions">
-          <span class="chip mine">😂 3</span>
-          <span class="chip">👍 1</span>
-        </div>
-      </div>
+      <section aria-label="Messages in go-dev" style="flex: 1; min-height: 0; overflow: hidden; padding: 8px 0; display: flex; flex-direction: column; justify-content: flex-end">
+        <div style="display: grid; grid-template-columns: 48px 120px minmax(0, 1fr); column-gap: 12px; padding: 0 16px">
+          <span style="color: #8b919c">──</span><span style="color: #8b919c; text-align: right">──</span><span style="color: #8b919c">Thursday, 10 December 2026</span>
 
-      <div class="msg">
-        <span class="time">11:02 AM</span><span class="author">gordonfreeman7489</span><span class="body">screenshot of the thing i made<span class="attach" style="display:inline-block;width:320px;height:180px;background:linear-gradient(135deg,#3b3d44,#26272b);"></span></span>
-      </div>
+          <span style="color: #8b919c">10:41</span><span style="color: #8b919c; text-align: right">--&gt;</span><span style="color: #8b919c"><span style="color: #c4a5ff">kasia</span> came online</span>
 
-      <div class="msg">
-        <span class="time">11:15 AM</span><span class="author">nexus4880</span><span class="body">look at this</span>
-        <div class="embed">
-          <div class="accent"></div>
-          <div class="content">
-            <div class="title">Kingston Fury Beast 16GB DDR4 CL18 Desktop Memory</div>
-            <div class="desc">The Kingston FURY Beast DDR4 provides a powerful performance boost for gaming, video editing and more.</div>
-            <span class="thumb" style="display:inline-block;width:80px;height:80px;background:linear-gradient(135deg,#4a4c54,#2b2d31);border-radius:4px;"></span>
-            <div class="footer">amazon.com</div>
+          <span style="color: #8b919c">10:53</span><span style="color: #7fd1a8; text-align: right; font-weight: 700">ana</span><span>is there a clean way to debounce Fyne list refreshes from a goroutine?</span>
+          <span></span><span style="color: #7fd1a8; text-align: right; opacity: .55">│</span><span>sidebar flickers whenever a guild comes in</span>
+
+          <span style="color: #8b919c">10:55</span><span style="color: #f0a868; text-align: right; font-weight: 700">tomek</span><span><span style="color: #8b919c">↳ ana:</span> buffered signal channel + one consumer, drop the send if full</span>
+          <span></span><span style="color: #f0a868; text-align: right; opacity: .55">│</span>
+          <pre style="margin: 2px 0; padding: 6px 10px; background: #15181e; border: 1px solid #23272f; color: #c9cedb; font: inherit; font-size: 12.5px; line-height: 1.5; max-width: 520px"><span style="color: #c792ea">select</span> {
+<span style="color: #c792ea">case</span> ui.sidebarSignal &lt;- <span style="color: #f0a868">struct</span>{}{}:
+<span style="color: #c792ea">default</span>: <span style="color: #6f7686">// refresh already queued</span>
+}</pre>
+          <span></span><span></span>
+          <span style="display: flex; gap: 8px; color: #8b919c"><button aria-pressed="true" style="border: 1px solid #e0b43a; background: #2a2414; padding: 0 6px; color: #f3d27a">+1 3</button><button style="border: 1px solid #2c313a; background: transparent; padding: 0 6px">:eyes: 1</button></span>
+
+          <span style="color: #8b919c; padding-top: 6px">──</span><span style="color: #f2797e; text-align: right; padding-top: 6px">──</span><span style="color: #f2797e; padding-top: 6px">new since you left ─────────────────────</span>
+
+          <span style="color: #8b919c">11:02</span><span style="color: #c4a5ff; text-align: right; font-weight: 700">kasia</span><span>rewrote the member list on top of that, no more flicker</span>
+          <span></span><span style="color: #c4a5ff; text-align: right; opacity: .55">│</span><span><span style="color: #8b919c">[img]</span> <a href="#">before.png</a> <span style="color: #8b919c">412×230 · [img]</span> <a href="#">after.png</a> <span style="color: #8b919c">412×230</span></span>
+          <span></span><span style="color: #c4a5ff; text-align: right; opacity: .55">│</span><span>writeup: <a href="#">https://go.dev/blog/pipelines</a></span>
+          <span></span><span></span>
+          <div style="margin: 2px 0 4px; padding-left: 10px; border-left: 2px solid #00add8; color: #a9afba; max-width: 520px">
+            <div style="color: #8b919c">go.dev</div>
+            <div style="color: #7cc7ff; font-weight: 700">Go Concurrency Patterns: Pipelines and cancellation</div>
+            <div>How to build streaming data pipelines that make efficient use of I/O and multiple CPUs.</div>
           </div>
+
+          <span style="color: #8b919c">11:06</span><span style="color: #8fb4ff; text-align: right; font-weight: 700">maciej</span><span>nice. stealing this for the rail too <span style="background: #2c313a; color: #2c313a">it was already stolen</span></span>
+
+          <span style="color: #8b919c">11:07</span><span style="color: #8b919c; text-align: right">*</span><span style="color: #8b919c"><span style="color: #f0a868">tomek</span> is typing…</span>
         </div>
+      </section>
+
+      <!-- input line -->
+      <div style="flex-shrink: 0; border-top: 1px solid #23272f; display: flex; align-items: center; gap: 10px; padding: 0 16px; height: 40px; background: #111419">
+        <label for="irc-input" style="color: #e0b43a; font-weight: 700">[#go-dev]</label>
+        <input id="irc-input" value="/react ^ :rocket:" style="flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: #d4d7dd; font: inherit">
+        <span style="color: #8b919c">Tab completes @nicks · :emoji:</span>
       </div>
+    </main>
 
-      <div class="msg">
-        <span class="time">11:20 AM</span><span class="author">mtene</span><span class="body">xdd <span class="spoiler">secret spoiler text here</span> <a href="#">https://example.com/link</a></span>
-      </div>
-    </div>
+    <!-- nick list -->
+    <aside class="nicks" aria-label="Members" style="width: 170px; flex-shrink: 0; background: #111419; border-left: 1px solid #23272f; padding: 10px 0; display: flex; flex-direction: column; overflow: hidden">
+      <div style="padding: 0 12px 4px; color: #8b919c">7 members, 4 on</div>
+      <span style="padding: 0 12px; color: #f0a868"><span style="color: #3fbf7f">●</span> @tomek</span>
+      <span style="padding: 0 12px; color: #7fd1a8"><span style="color: #3fbf7f">●</span> ana</span>
+      <span style="padding: 0 12px; color: #c4a5ff"><span style="color: #e0b43a">◐</span> kasia</span>
+      <span style="padding: 0 12px; color: #8fb4ff"><span style="color: #3fbf7f">●</span> maciej</span>
+      <span style="padding: 0 12px; color: #8b919c">○ bojan</span>
+      <span style="padding: 0 12px; color: #8b919c">○ mtene</span>
+      <span style="padding: 0 12px; color: #8b919c">○ revdev</span>
+    </aside>
+  </div>
 
-    <div class="typing">nexus4880 is typing…</div>
-
-    <div class="composer">
-      <div class="box">
-        <input placeholder="Message #memeski">
-        <button>Send</button>
-      </div>
-    </div>
-  </main>
-
-  <aside class="members">
-    <div class="category">Online — 4</div>
-    <div class="member"><span class="avatar online"></span>UbiquitiHater</div>
-    <div class="member"><span class="avatar online"></span>nexus4880</div>
-    <div class="member"><span class="avatar"></span>mtene</div>
-    <div class="member"><span class="avatar"></span>bojo_1337</div>
-  </aside>
-
+  <!-- status bar -->
+  <footer style="height: 26px; flex-shrink: 0; background: #1a1e25; border-top: 1px solid #23272f; display: flex; align-items: center; gap: 16px; padding: 0 12px; font-size: 12px; color: #a9afba; white-space: nowrap; overflow: hidden">
+    <span>[11:07]</span>
+    <span>[<span style="color: #8fb4ff">maciej</span>]</span>
+    <span>[2:Gophers/#go-dev]</span>
+    <span>[act: <span style="color: #e0b43a">3</span>,<span style="color: #d4d7dd">5</span>]</span>
+    <span style="flex: 1"></span>
+    <span><span style="color: #3fbf7f">●</span> gateway connected · 42 ms</span>
+    <span>tls: chrome profile</span>
+  </footer>
+</div>
 </body>
 </html>

@@ -107,7 +107,7 @@ func (store *reactionStore) snapshot(messageID discord.MessageID) map[string]int
 // the message has no reactions. Counts recorded through gateway events take
 // precedence over the counts embedded in the message payload. Each chip is
 // a button: clicking it toggles the current user's reaction via the REST
-// API and re-renders the list.
+// API and re-renders the list. A trailing "+" chip opens the reaction picker.
 func (ui *chatUI) reactionRowWidgets(message discord.Message) []fyne.CanvasObject {
 	stored := ui.reactions.snapshot(message.ID)
 	if len(stored) == 0 && len(message.Reactions) == 0 {
@@ -145,6 +145,9 @@ func (ui *chatUI) reactionRowWidgets(message discord.Message) []fyne.CanvasObjec
 		return nil
 	}
 
+	// New reactions are added through the picker behind the trailing "+".
+	chips.Add(ui.addReactionChip(message))
+
 	return []fyne.CanvasObject{chips}
 }
 
@@ -153,9 +156,17 @@ func (ui *chatUI) reactionRowWidgets(message discord.Message) []fyne.CanvasObjec
 func (ui *chatUI) reactionChipWidget(message discord.Message, emoji discord.APIEmoji, count int, reacted bool) fyne.CanvasObject {
 	label := fmt.Sprintf("%s %d", reactionDisplayText(emoji), count)
 
-	return widget.NewButton(label, func() {
+	chip := widget.NewButton(label, func() {
 		ui.toggleReaction(message.ChannelID, message.ID, emoji, reacted, count)
 	})
+
+	// Your own reactions are drawn in the accent color, others stay flat.
+	chip.Importance = widget.LowImportance
+	if reacted {
+		chip.Importance = widget.HighImportance
+	}
+
+	return chip
 }
 
 // toggleReaction adds or removes the current user's reaction on a message

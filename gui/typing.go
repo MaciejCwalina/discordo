@@ -119,20 +119,24 @@ func (ui *chatUI) handleTypingEvent(event gateway.TypingStartEvent) {
 // entries and clears the status label. Safe to call repeatedly; only the
 // first call starts a goroutine.
 func (ui *chatUI) startTypingSweep() {
-	typingSweepOnce.Do(func() {
+	ui.typingSweepOnce.Do(func() {
 		go func() {
 			ticker := time.NewTicker(typingSweepInterval)
 			defer ticker.Stop()
 
-			for range ticker.C {
-				ui.sweepTyping()
+			for {
+				select {
+				case <-ui.stop:
+					return
+				case <-ticker.C:
+					ui.sweepTyping()
+				}
 			}
 		}()
 	})
 }
 
 // typingSweepOnce guards the sweeper goroutine against duplicate starts.
-var typingSweepOnce sync.Once
 
 // sweepTyping prunes expired typing entries and refreshes or clears the
 // status label for the selected channel. Runs on the UI thread.

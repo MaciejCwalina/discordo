@@ -1,21 +1,22 @@
 package main
 
 import (
-	"image/color"
 	"slices"
 	"strings"
 	"unicode"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
+	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/driver/desktop"
+	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
 	"github.com/ayn2op/arikawa/v3/discord"
 )
 
-// Geometry and palette values for the Discord-style server rail, taken from
-// the .rail block of docs/ui-mockup.html.
+// Geometry of the server rail. Colours come from the buffer theme so the
+// rail matches the rest of the window; the selected icon is amber.
 const (
 	railWidth          = 64
 	railIconSize       = 44
@@ -26,16 +27,23 @@ const (
 	maxRailInitials    = 2
 )
 
-// Colors mirror the mockup CSS variables: --bg-rail, the .server background
-// (--bg-selected), a slightly lighter hover variant, blurple for the selected
-// icon, and --text-header for the initials.
-var (
-	railBackgroundColor = color.NRGBA{R: 0x1e, G: 0x1f, B: 0x22, A: 0xff}
-	railIconColor       = color.NRGBA{R: 0x40, G: 0x42, B: 0x49, A: 0xff}
-	railIconHoverColor  = color.NRGBA{R: 0x4e, G: 0x51, B: 0x5a, A: 0xff}
-	railSelectedColor   = color.NRGBA{R: 0x58, G: 0x65, B: 0xf2, A: 0xff}
-	railTextColor       = color.NRGBA{R: 0xf2, G: 0xf3, B: 0xf5, A: 0xff}
+// Unread markers: a dot left of the icon for unread messages, a red count
+// badge on its lower right corner for mentions, as in Discord's rail.
+const (
+	railUnreadDotSize    = 6
+	railUnreadDotGap     = 3
+	railBadgeHeight      = 14
+	railBadgeMinWidth    = 14
+	railBadgeOverhang    = 4
+	railBadgeTextSize    = 10
+	railBadgeTextPadding = 6
 )
+
+// railBadge is the unread state drawn on a rail icon.
+type railBadge struct {
+	unread   bool
+	mentions int
+}
 
 // railEntry identifies one icon in the server rail: either the Direct
 // Messages pseudo-entry or a guild.
@@ -80,6 +88,10 @@ type serverRail struct {
 	entries       []railEntry
 	selectedIndex int
 	onSelect      func(index int)
+
+	// badgeSource supplies each icon's unread markers when icons are
+	// rebuilt; nil draws none.
+	badgeSource func(entry railEntry) railBadge
 }
 
 var _ fyne.Widget = (*serverRail)(nil)
@@ -126,6 +138,12 @@ func (rail *serverRail) SetOnSelected(onSelect func(index int)) {
 	rail.onSelect = onSelect
 }
 
+// SetBadgeSource registers the function that reports an entry's unread
+// markers. They are re-read on every Refresh.
+func (rail *serverRail) SetBadgeSource(badgeSource func(entry railEntry) railBadge) {
+	rail.badgeSource = badgeSource
+}
+
 // handleIconTap updates the selection highlight and notifies the listener.
 func (rail *serverRail) handleIconTap(index int) {
 	if index < 0 || index >= len(rail.entries) {
@@ -145,20 +163,25 @@ func (rail *serverRail) CreateRenderer() fyne.WidgetRenderer {
 	return newServerRailRenderer(rail)
 }
 
-// serverRailRenderer draws the rail background and lays out the icon widgets.
+// serverRailRenderer draws the rail background and a vertically scrolling
+// column of icon widgets. The column scrolls so dozens of servers do not
+// force a window taller than the screen.
 type serverRailRenderer struct {
 	rail       *serverRail
 	background *canvas.Rectangle
-	icons      []*serverRailIcon
-	size       fyne.Size
+	column     *fyne.Container
+	scroll     *container.Scroll
 }
 
 var _ fyne.WidgetRenderer = (*serverRailRenderer)(nil)
 
 func newServerRailRenderer(rail *serverRail) *serverRailRenderer {
+	column := container.New(railColumnLayout{})
 	renderer := &serverRailRenderer{
 		rail:       rail,
-		background: &canvas.Rectangle{FillColor: railBackgroundColor},
+		background: &canvas.Rectangle{FillColor: theme.Color(theme.ColorNameHeaderBackground)},
+		column:     column,
+		scroll:     container.NewVScroll(column),
 	}
 	renderer.rebuildIcons()
 
@@ -167,58 +190,73 @@ func newServerRailRenderer(rail *serverRail) *serverRailRenderer {
 
 // rebuildIcons recreates the icon widgets from the current entries.
 func (renderer *serverRailRenderer) rebuildIcons() {
-	renderer.icons = make([]*serverRailIcon, len(renderer.rail.entries))
+	icons := make([]fyne.CanvasObject, len(renderer.rail.entries))
 	for index, entry := range renderer.rail.entries {
-		renderer.icons[index] = newServerRailIcon(entry, index, index == renderer.rail.selectedIndex, renderer.rail.handleIconTap)
+		icon := newServerRailIcon(entry, index, index == renderer.rail.selectedIndex, renderer.rail.handleIconTap)
+		if renderer.rail.badgeSource != nil {
+			icon.badge = renderer.rail.badgeSource(entry)
+		}
+
+		icons[index] = icon
 	}
+
+	renderer.column.Objects = icons
+	renderer.column.Refresh()
 }
 
-// Layout positions the background and stacks the icons vertically.
+// Layout stretches the background and the scroller over the rail.
 func (renderer *serverRailRenderer) Layout(size fyne.Size) {
-	renderer.size = size
 	renderer.background.Resize(size)
+	renderer.scroll.Resize(size)
+}
 
-	iconX := (size.Width - railIconSize) / 2
-	if iconX < 0 {
-		iconX = 0
-	}
+// MinSize returns the fixed rail width and room for one icon; the rest of
+// the icons scroll.
+func (renderer *serverRailRenderer) MinSize() fyne.Size {
+	return fyne.NewSize(railWidth, railIconSize+railPaddingTop*2)
+}
 
-	for index, icon := range renderer.icons {
+// Objects returns the background followed by the scrolling icon column.
+func (renderer *serverRailRenderer) Objects() []fyne.CanvasObject {
+	return []fyne.CanvasObject{renderer.background, renderer.scroll}
+}
+
+// Refresh rebuilds the icons so selection, entry and badge changes are
+// applied, and picks up theme colour changes.
+func (renderer *serverRailRenderer) Refresh() {
+	renderer.background.FillColor = theme.Color(theme.ColorNameHeaderBackground)
+	renderer.background.Refresh()
+	renderer.rebuildIcons()
+}
+
+// Destroy releases nothing; the rail keeps no external resources.
+func (renderer *serverRailRenderer) Destroy() {
+}
+
+// railColumnLayout stacks rail icons top to bottom, centered in the rail.
+type railColumnLayout struct{}
+
+var _ fyne.Layout = railColumnLayout{}
+
+// Layout centers each icon horizontally at its slot in the column.
+func (railColumnLayout) Layout(icons []fyne.CanvasObject, size fyne.Size) {
+	iconX := max((size.Width-railIconSize)/2, 0)
+
+	for index, icon := range icons {
 		iconY := float32(railPaddingTop) + float32(index)*(railIconSize+railIconSpacing)
 		icon.Resize(fyne.NewSize(railIconSize, railIconSize))
 		icon.Move(fyne.NewPos(iconX, iconY))
 	}
 }
 
-// MinSize returns the fixed rail width and the height needed for all icons.
-func (renderer *serverRailRenderer) MinSize() fyne.Size {
+// MinSize is the rail width and the height of all icons with padding.
+func (railColumnLayout) MinSize(icons []fyne.CanvasObject) fyne.Size {
 	height := float32(railPaddingTop * 2)
-	if count := len(renderer.rail.entries); count > 0 {
+	if count := len(icons); count > 0 {
 		height += float32(count*railIconSize + (count-1)*railIconSpacing)
 	}
 
 	return fyne.NewSize(railWidth, height)
-}
-
-// Objects returns the background followed by the icons, in draw order.
-func (renderer *serverRailRenderer) Objects() []fyne.CanvasObject {
-	objects := make([]fyne.CanvasObject, 0, len(renderer.icons)+1)
-	objects = append(objects, renderer.background)
-	for _, icon := range renderer.icons {
-		objects = append(objects, icon)
-	}
-
-	return objects
-}
-
-// Refresh rebuilds the icons so selection and entry changes are applied.
-func (renderer *serverRailRenderer) Refresh() {
-	renderer.rebuildIcons()
-	renderer.Layout(renderer.size)
-}
-
-// Destroy releases nothing; the rail keeps no external resources.
-func (renderer *serverRailRenderer) Destroy() {
 }
 
 // serverRailIcon is one clickable circle (or rounded square when selected)
@@ -231,6 +269,7 @@ type serverRailIcon struct {
 	hovered  bool
 	onTap    func(index int)
 	index    int
+	badge    railBadge
 }
 
 var (
@@ -289,12 +328,16 @@ func (icon *serverRailIcon) CreateRenderer() fyne.WidgetRenderer {
 	return newServerRailIconRenderer(icon)
 }
 
-// serverRailIconRenderer draws one icon: a rounded-square blurple background
-// when selected, a dark circle otherwise, with the initials centered on top.
+// serverRailIconRenderer draws one icon: an amber rounded square when
+// selected, a button-coloured circle otherwise, with the initials centered
+// on top, plus the unread dot and mention badge.
 type serverRailIconRenderer struct {
 	icon       *serverRailIcon
 	background fyne.CanvasObject
 	label      *canvas.Text
+	unreadDot  *canvas.Circle
+	badge      *canvas.Rectangle
+	badgeText  *canvas.Text
 	size       fyne.Size
 }
 
@@ -303,9 +346,9 @@ var _ fyne.WidgetRenderer = (*serverRailIconRenderer)(nil)
 func newServerRailIconRenderer(icon *serverRailIcon) *serverRailIconRenderer {
 	var background fyne.CanvasObject
 	if icon.selected {
-		background = &canvas.Rectangle{FillColor: railSelectedColor, CornerRadius: railSelectedRadius}
+		background = &canvas.Rectangle{CornerRadius: railSelectedRadius}
 	} else {
-		background = &canvas.Circle{FillColor: railIconColor}
+		background = &canvas.Circle{}
 	}
 
 	renderer := &serverRailIconRenderer{
@@ -313,9 +356,15 @@ func newServerRailIconRenderer(icon *serverRailIcon) *serverRailIconRenderer {
 		background: background,
 		label: &canvas.Text{
 			Text:      railInitials(icon.entry),
-			Color:     railTextColor,
 			Alignment: fyne.TextAlignCenter,
 			TextSize:  railIconTextSize,
+			TextStyle: fyne.TextStyle{Bold: true},
+		},
+		unreadDot: &canvas.Circle{},
+		badge:     &canvas.Rectangle{CornerRadius: railBadgeHeight / 2},
+		badgeText: &canvas.Text{
+			Alignment: fyne.TextAlignCenter,
+			TextSize:  railBadgeTextSize,
 			TextStyle: fyne.TextStyle{Bold: true},
 		},
 	}
@@ -324,22 +373,49 @@ func newServerRailIconRenderer(icon *serverRailIcon) *serverRailIconRenderer {
 	return renderer
 }
 
-// applyColors updates the background fill for the current selection/hover
-// state. The selected shape keeps the blurple fill in both states.
+// applyColors fills the icon from the theme for its selection and hover
+// state, and shows the markers its badge calls for. The selected shape
+// keeps the amber fill while hovered.
 func (renderer *serverRailIconRenderer) applyColors() {
+	labelColor := theme.Color(theme.ColorNameForeground)
+
 	switch shape := renderer.background.(type) {
 	case *canvas.Rectangle:
-		shape.FillColor = railSelectedColor
+		shape.FillColor = theme.Color(theme.ColorNamePrimary)
+		labelColor = theme.Color(theme.ColorNameForegroundOnPrimary)
 	case *canvas.Circle:
 		if renderer.icon.hovered {
-			shape.FillColor = railIconHoverColor
+			shape.FillColor = theme.Color(theme.ColorNameHover)
 		} else {
-			shape.FillColor = railIconColor
+			shape.FillColor = theme.Color(theme.ColorNameButton)
 		}
+	}
+
+	renderer.label.Color = labelColor
+	renderer.unreadDot.FillColor = theme.Color(theme.ColorNameForeground)
+	renderer.badge.FillColor = theme.Color(theme.ColorNameError)
+	renderer.badgeText.Color = theme.Color(theme.ColorNameForegroundOnError)
+
+	badge := renderer.icon.badge
+	if badge.unread && !renderer.icon.selected {
+		renderer.unreadDot.Show()
+	} else {
+		renderer.unreadDot.Hide()
+	}
+
+	if badge.mentions > 0 {
+		renderer.badgeText.Text = mentionCountText(badge.mentions)
+		renderer.badge.Show()
+		renderer.badgeText.Show()
+	} else {
+		renderer.badge.Hide()
+		renderer.badgeText.Hide()
 	}
 }
 
-// Layout fills the icon bounds and centers the initials label.
+// Layout fills the icon bounds, centers the initials label, puts the
+// unread dot in the rail margin left of the icon and the mention badge
+// over the lower right corner.
 func (renderer *serverRailIconRenderer) Layout(size fyne.Size) {
 	renderer.size = size
 	renderer.background.Resize(size)
@@ -349,6 +425,17 @@ func (renderer *serverRailIconRenderer) Layout(size fyne.Size) {
 		(size.Width-labelSize.Width)/2,
 		(size.Height-labelSize.Height)/2,
 	))
+
+	renderer.unreadDot.Resize(fyne.NewSize(railUnreadDotSize, railUnreadDotSize))
+	renderer.unreadDot.Move(fyne.NewPos(-railUnreadDotSize-railUnreadDotGap, (size.Height-railUnreadDotSize)/2))
+
+	textSize := renderer.badgeText.MinSize()
+	badgeWidth := max(float32(railBadgeMinWidth), textSize.Width+railBadgeTextPadding)
+	badgePosition := fyne.NewPos(size.Width-badgeWidth+railBadgeOverhang, size.Height-railBadgeHeight+railBadgeOverhang)
+	renderer.badge.Resize(fyne.NewSize(badgeWidth, railBadgeHeight))
+	renderer.badge.Move(badgePosition)
+	renderer.badgeText.Resize(fyne.NewSize(badgeWidth, railBadgeHeight))
+	renderer.badgeText.Move(fyne.NewPos(badgePosition.X, badgePosition.Y+(railBadgeHeight-textSize.Height)/2))
 }
 
 // MinSize returns the fixed icon diameter.
@@ -356,9 +443,9 @@ func (renderer *serverRailIconRenderer) MinSize() fyne.Size {
 	return fyne.NewSize(railIconSize, railIconSize)
 }
 
-// Objects returns the background shape followed by the label.
+// Objects returns the background shape, the label and the markers on top.
 func (renderer *serverRailIconRenderer) Objects() []fyne.CanvasObject {
-	return []fyne.CanvasObject{renderer.background, renderer.label}
+	return []fyne.CanvasObject{renderer.background, renderer.label, renderer.unreadDot, renderer.badge, renderer.badgeText}
 }
 
 // Refresh re-applies colors and re-centers the label.

@@ -1,12 +1,8 @@
 package main
 
 import (
-	"cmp"
-	"fmt"
 	"log"
-	"slices"
-	"strings"
-	"time"
+	"sync"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
@@ -18,15 +14,6 @@ import (
 	"github.com/ayn2op/arikawa/v3/session"
 	"github.com/ayn2op/arikawa/v3/state"
 )
-
-// sidebarEntry identifies one row in either sidebar list: a guild, the
-// Direct Messages pseudo-guild, or a single channel.
-type sidebarEntry struct {
-	isDM      bool
-	guildID   discord.GuildID
-	channelID discord.ChannelID
-	name      string
-}
 
 // chatUI is the main window: guild/channel sidebar, message list, composer.
 type chatUI struct {
@@ -45,12 +32,19 @@ type chatUI struct {
 	channelList *widget.List
 	members     *memberList
 
-	sidebarEntries []sidebarEntry
+	railEntries    []railEntry
 	channelEntries []sidebarEntry
+
+	// sidebarChannels maps each rail entry's guild ID to its channel rows;
+	// DMs live under the zero guild ID.
+	sidebarChannels map[discord.GuildID][]sidebarEntry
 
 	selectedChannelID discord.ChannelID
 	selectedGuild     sidebarEntry
-	selectedRailIndex int
+
+	// selectedRail is the rail entry whose channels the sidebar lists.
+	// The zero value is a guild entry, so newChatUI starts it on DMs.
+	selectedRail railEntry
 
 	// reactions holds per-message reaction counts fed by gateway events.
 	reactions *reactionStore
@@ -59,9 +53,42 @@ type chatUI struct {
 	messagesScroll *container.Scroll
 	messages       []discord.Message
 
-	composerEntry *widget.Entry
+	// followLatest keeps the view pinned to the newest message while the
+	// user is at the bottom; scrolling up releases it.
+	followLatest bool
+
+	composerEntry *commandEntry
+	promptText    *widget.RichText
 	statusLabel   *widget.Label
 	headerLabel   *widget.Label
+
+	// sidebars are the rail+channel column and the member list, hidden
+	// together by toggleSidebars.
+	sidebars []fyne.CanvasObject
+
+	// promptChannel is the open channel's name shown before the input.
+	promptChannel string
+
+	// pendingFiles are local paths sent with the next message.
+	pendingFiles []string
+
+	// notifications decides which incoming messages raise desktop alerts.
+	notifications notifier
+
+	// typingSweepOnce starts this UI's typing-indicator sweeper; it stops
+	// with ui.stop so a logged-out UI is not swept.
+	typingSweepOnce sync.Once
+
+	// removeEventHandler detaches ui.events from the state on logout.
+	removeEventHandler func()
+
+	// replyTo is the message the next sent message replies to, if any.
+	replyTo *discord.Message
+
+	// transcriptLabel holds the selectable plain-text view of select mode.
+	transcriptLabel  *widget.Label
+	transcriptScroll *container.Scroll
+	selectModeButton *widget.Button
 }
 
 // newChatUI builds the main window layout around an established session.
@@ -74,30 +101,18 @@ func newChatUI(window fyne.Window, logger *log.Logger, discordSession *session.S
 		events:  make(chan gateway.Event, 256),
 		stop:    make(chan struct{}),
 
+		selectedRail:  railEntry{IsDM: true},
 		reactions:     newReactionStore(),
 		sidebarSignal: make(chan struct{}, 8),
 	}
 
 	ui.rail = newServerRail()
-	ui.rail.SetOnSelected(ui.onGuildSelected)
+	ui.rail.SetOnSelected(ui.onRailSelected)
 
 	ui.members = newMemberList(discordState)
 
-	ui.channelList = widget.NewList(
-		func() int { return len(ui.channelEntries) },
-		func() fyne.CanvasObject { return widget.NewLabel("") },
-		func(id widget.ListItemID, item fyne.CanvasObject) {
-			label, ok := item.(*widget.Label)
-			if !ok || int(id) >= len(ui.channelEntries) {
-				return
-			}
-
-			label.SetText(ui.channelEntries[id].name)
-		},
-	)
-	ui.channelList.OnSelected = func(id widget.ListItemID) {
-		ui.onChannelSelected(int(id))
-	}
+	// The channel column is the folding server tree with unread markers.
+	ui.channelList = ui.newSidebarList()
 
 	// Lists report a near-zero MinSize by default, which collapses the
 	// sidebar in the border layout; pin a usable width instead.
@@ -105,27 +120,68 @@ func newChatUI(window fyne.Window, logger *log.Logger, discordSession *session.S
 	leftColumn := container.NewBorder(nil, nil, ui.rail, nil, sidebar)
 
 	ui.messagesBox = container.NewVBox()
-	ui.messagesScroll = container.NewVScroll(ui.messagesBox)
+	ui.messagesScroll = container.NewVScroll(newGrowWatcher(ui.messagesBox, ui.onMessagesGrew))
+	ui.messagesScroll.OnScrolled = func(offset fyne.Position) {
+		contentHeight := ui.messagesScroll.Content.MinSize().Height
+		viewportHeight := ui.messagesScroll.Size().Height
+		ui.followLatest = offset.Y >= contentHeight-viewportHeight-followLatestThreshold
+	}
 
-	ui.composerEntry = widget.NewEntry()
-	ui.composerEntry.SetPlaceHolder("Send a message...")
+	ui.composerEntry = newCommandEntry(ui.handleShortcut)
+	ui.composerEntry.onEscape = ui.cancelReply
+	ui.composerEntry.onEmptyUp = ui.startMessageSelection
+	ui.composerEntry.SetPlaceHolder("message, or /help for commands")
 	ui.composerEntry.OnSubmitted = func(string) {
 		ui.sendMessage()
 	}
 
-	sendButton := widget.NewButton("Send", ui.sendMessage)
-	composerRow := container.NewBorder(nil, nil, nil, sendButton, ui.composerEntry)
+	ui.promptText = columnText("", theme.ColorNamePrimary, fyne.TextAlignLeading)
+	ui.promptText.Truncation = fyne.TextTruncateOff
+	inputBar := container.NewBorder(nil, nil, ui.promptText, nil, ui.composerEntry)
 
 	ui.statusLabel = widget.NewLabel("")
 	ui.statusLabel.Wrapping = fyne.TextWrapWord
+	ui.statusLabel.Importance = widget.LowImportance
+	ui.statusLabel.Hide()
 
 	ui.headerLabel = widget.NewLabel("")
-	headerBar := container.NewPadded(ui.headerLabel)
+	ui.selectModeButton = widget.NewButton("select", ui.toggleSelectMode)
+	ui.selectModeButton.Importance = widget.LowImportance
+	pinsButton := widget.NewButton("pins", ui.showPins)
+	pinsButton.Importance = widget.LowImportance
+	threadsButton := widget.NewButton("threads", ui.showThreads)
+	threadsButton.Importance = widget.LowImportance
+	headerBar := container.NewBorder(nil, nil, nil, container.NewHBox(pinsButton, threadsButton, ui.selectModeButton), container.NewPadded(ui.headerLabel))
+
+	ui.transcriptLabel = widget.NewLabel("")
+	ui.transcriptLabel.Selectable = true
+	ui.transcriptLabel.Wrapping = fyne.TextWrapWord
+	ui.transcriptScroll = container.NewVScroll(ui.transcriptLabel)
+	ui.transcriptScroll.Hide()
 
 	// The message scroll must sit in the border's center slot: top/bottom
 	// slots pack at MinSize height, which collapsed the viewport to one line.
-	center := container.NewBorder(headerBar, container.NewVBox(composerRow, ui.statusLabel), nil, nil, ui.messagesScroll)
-	window.SetContent(container.NewBorder(nil, nil, leftColumn, ui.members, center))
+	center := container.NewBorder(headerBar, nil, nil, nil, container.NewStack(ui.messagesScroll, ui.transcriptScroll))
+
+	// The input bar spans the full window width under the sidebars, like
+	// a terminal client's input line.
+	ui.sidebars = []fyne.CanvasObject{leftColumn, ui.members}
+	mainArea := container.NewBorder(nil, nil, leftColumn, ui.members, center)
+	tabsBar := ui.newNavTabsBar()
+	statusBar := ui.newNavStatusBar()
+	window.SetContent(container.NewBorder(tabsBar, container.NewVBox(ui.statusLabel, inputBar, statusBar), nil, nil, mainArea))
+	ui.registerTabShortcuts(window.Canvas())
+
+	window.Canvas().AddShortcut(toggleSidebarsShortcut, func(fyne.Shortcut) {
+		ui.toggleSidebars()
+	})
+	window.Canvas().AddShortcut(toggleSelectModeShortcut, func(fyne.Shortcut) {
+		ui.toggleSelectMode()
+	})
+	window.SetOnDropped(ui.onFilesDropped)
+	ui.notifications.watchFocus(fyne.CurrentApp())
+	ui.applySavedLayout()
+	ui.setPrompt("")
 
 	return ui
 }
@@ -133,15 +189,72 @@ func newChatUI(window fyne.Window, logger *log.Logger, discordSession *session.S
 // start begins event processing, scrollback polling, the reconnect
 // watchdog and the sidebar refresh ticker.
 func (ui *chatUI) start() {
-	ui.state.AddChanHandler(ui.events)
+	ui.removeEventHandler = ui.state.AddChanHandler(ui.events)
 
 	go ui.eventLoop()
 	go ui.sidebarSyncLoop()
 
 	ui.startScrollback()
-	go startReconnectWatchdog(func() *session.Session { return ui.session }, ui.setStatus, ui.logger, ui.stop)
+	go startReconnectWatchdog(func() *session.Session { return ui.session }, func(text string) {
+		ui.setStatus(text)
+		ui.noteReconnectStatus(text)
+	}, ui.logger, ui.stop)
+	ui.startNavStatus()
 
 	ui.syncSidebar()
+	ui.wireNavActivity()
+	ui.reopenLastChannel()
+}
+
+// followLatestThreshold is how close to the bottom, in pixels, still
+// counts as following the newest message.
+const followLatestThreshold = 32
+
+// scrollToLatest pins the view to the newest message, now and as wrapped
+// lines and images settle. Must run on the UI thread.
+func (ui *chatUI) scrollToLatest() {
+	ui.followLatest = true
+	ui.messagesScroll.ScrollToBottom()
+}
+
+// onMessagesGrew re-pins the view after the message list changes height:
+// wrapped text only reaches its final height after layout, so a scroll
+// issued right after rendering falls short of the bottom.
+func (ui *chatUI) onMessagesGrew() {
+	if ui.followLatest {
+		ui.messagesScroll.ScrollToBottom()
+	}
+}
+
+// growWatcher wraps scroll content and reports when its height changes.
+type growWatcher struct {
+	widget.BaseWidget
+
+	inner    fyne.CanvasObject
+	onChange func()
+}
+
+// newGrowWatcher wraps inner and calls onChange after each height change.
+func newGrowWatcher(inner fyne.CanvasObject, onChange func()) *growWatcher {
+	watcher := &growWatcher{inner: inner, onChange: onChange}
+	watcher.ExtendBaseWidget(watcher)
+
+	return watcher
+}
+
+// Resize applies the new size and reports height changes.
+func (watcher *growWatcher) Resize(size fyne.Size) {
+	heightChanged := size.Height != watcher.Size().Height
+	watcher.BaseWidget.Resize(size)
+
+	if heightChanged && watcher.onChange != nil {
+		watcher.onChange()
+	}
+}
+
+// CreateRenderer lays the wrapped content out at the watcher's size.
+func (watcher *growWatcher) CreateRenderer() fyne.WidgetRenderer {
+	return widget.NewSimpleRenderer(watcher.inner)
 }
 
 // minSizeWrap pins a minimum size on a child object. Fyne's List reports a
@@ -178,423 +291,12 @@ func (wrap *minSizeWrap) CreateRenderer() fyne.WidgetRenderer {
 func (ui *chatUI) setStatus(text string) {
 	fyne.Do(func() {
 		ui.statusLabel.SetText(text)
-	})
-}
 
-// syncSidebar reloads the guild list (plus the DMs pseudo-guild) from state.
-func (ui *chatUI) syncSidebar() {
-	entries := []sidebarEntry{{isDM: true, name: "Direct Messages"}}
-
-	guilds, err := ui.state.Guilds()
-	if err != nil {
-		ui.logger.Printf("guild sync failed: %v", err)
-	}
-
-	for _, guild := range guilds {
-		entries = append(entries, sidebarEntry{guildID: guild.ID, name: guild.Name})
-	}
-
-	// Gateway events arrive out of order; sort so the sidebar does not
-	// reshuffle under the cursor on every refresh.
-	slices.SortStableFunc(entries, func(a, b sidebarEntry) int {
-		return strings.Compare(a.name, b.name)
-	})
-
-	railEntries := make([]railEntry, 0, len(entries))
-	for _, entry := range entries {
-		railEntries = append(railEntries, railEntry{IsDM: entry.isDM, Name: entry.name, GuildID: entry.guildID})
-	}
-
-	fyne.Do(func() {
-		ui.sidebarEntries = entries
-		ui.rail.SetEntries(railEntries)
-		if ui.selectedRailIndex >= 0 {
-			ui.rail.SetSelectedIndex(ui.selectedRailIndex)
+		// An empty status takes no space above the input bar.
+		if text == "" {
+			ui.statusLabel.Hide()
+		} else {
+			ui.statusLabel.Show()
 		}
 	})
-}
-
-// sidebarTicker periodically re-syncs the sidebar so newly joined guilds
-// and channels appear without restarting the client.
-// sidebarSyncLoop keeps the sidebar fresh: promptly after relevant gateway
-// events (debounced) and periodically as a backstop.
-func (ui *chatUI) sidebarSyncLoop() {
-	ticker := time.NewTicker(5 * time.Second)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ui.stop:
-			return
-		case <-ticker.C:
-			ui.syncSidebar()
-		case <-ui.sidebarSignal:
-			// Coalesce bursts of events into a single refresh.
-			time.Sleep(300 * time.Millisecond)
-
-			draining := true
-			for draining {
-				draining = false
-				select {
-				case <-ui.sidebarSignal:
-					draining = true
-				default:
-				}
-			}
-
-			ui.syncSidebar()
-		}
-	}
-}
-
-// requestSidebarSync asks for a debounced sidebar refresh.
-func (ui *chatUI) requestSidebarSync() {
-	select {
-	case ui.sidebarSignal <- struct{}{}:
-	default:
-	}
-}
-
-// onGuildSelected loads the channel list for the selected guild or DMs.
-func (ui *chatUI) onGuildSelected(index int) {
-	if index < 0 || index >= len(ui.sidebarEntries) {
-		return
-	}
-
-	entry := ui.sidebarEntries[index]
-	ui.selectedGuild = entry
-
-	ui.selectedRailIndex = index
-	ui.rail.SetSelectedIndex(index)
-
-	if entry.isDM {
-		ui.members.SetGuild(0)
-	} else {
-		ui.members.SetGuild(entry.guildID)
-	}
-
-	go ui.members.Refresh()
-
-	var channels []discord.Channel
-	var err error
-	if entry.isDM {
-		channels, err = ui.state.PrivateChannels()
-	} else {
-		channels, err = ui.state.Channels(entry.guildID)
-	}
-
-	if err != nil {
-		ui.logger.Printf("channel load failed for %v: %v", entry.guildID, err)
-	}
-
-	ui.applyChannelEntries(entry, channels)
-
-	// A guild can arrive before its channels are cached; fetch them in the
-	// background so the UI thread never blocks on the network.
-	if !entry.isDM && len(channels) == 0 && err == nil {
-		go func() {
-			fetched, fetchErr := ui.session.Client.Channels(entry.guildID)
-			if fetchErr != nil {
-				ui.logger.Printf("channel fetch failed for %v: %v", entry.guildID, fetchErr)
-
-				return
-			}
-
-			fyne.Do(func() {
-				if ui.selectedGuild.guildID != entry.guildID || ui.selectedGuild.isDM != entry.isDM {
-					return
-				}
-
-				ui.applyChannelEntries(entry, fetched)
-			})
-		}()
-	}
-}
-
-// applyChannelEntries filters and sorts channels into the channel list.
-func (ui *chatUI) applyChannelEntries(entry sidebarEntry, channels []discord.Channel) {
-	entries := make([]sidebarEntry, 0, len(channels))
-	for _, channel := range channels {
-		switch {
-		case entry.isDM && channel.Type == discord.DirectMessage:
-			entries = append(entries, sidebarEntry{isDM: true, channelID: channel.ID, name: dmChannelName(channel)})
-		case !entry.isDM && channel.Type == discord.GuildText:
-			entries = append(entries, sidebarEntry{channelID: channel.ID, name: "# " + channel.Name})
-		}
-	}
-
-	slices.SortStableFunc(entries, func(a, b sidebarEntry) int {
-		return strings.Compare(a.name, b.name)
-	})
-
-	fyne.Do(func() {
-		ui.channelEntries = entries
-		ui.channelList.Refresh()
-	})
-}
-
-// dmChannelName renders a recipient's name for a DM channel row.
-func dmChannelName(channel discord.Channel) string {
-	if len(channel.DMRecipients) > 0 {
-		return "@" + channel.DMRecipients[0].Username
-	}
-
-	return "@Direct Message"
-}
-
-// updateHeader refreshes the channel header from the state cache.
-func (ui *chatUI) updateHeader() {
-	channelID := ui.selectedChannelID
-	if channelID == 0 {
-		fyne.Do(func() {
-			ui.headerLabel.SetText("")
-		})
-
-		return
-	}
-
-	channel, err := ui.state.Channel(channelID)
-	if err != nil {
-		return
-	}
-
-	isDM := channel.Type == discord.DirectMessage
-
-	name := channel.Name
-	if isDM && len(channel.DMRecipients) > 0 {
-		name = channel.DMRecipients[0].Username
-	}
-
-	prefix := "# "
-	if isDM {
-		prefix = "@ "
-	}
-
-	text := prefix + name
-	if channel.Topic != "" {
-		text += "  —  " + channel.Topic
-	}
-
-	fyne.Do(func() {
-		ui.headerLabel.SetText(text)
-	})
-}
-
-// onChannelSelected switches the message view to the chosen channel.
-func (ui *chatUI) onChannelSelected(index int) {
-	if index < 0 || index >= len(ui.channelEntries) {
-		return
-	}
-
-	ui.selectedChannelID = ui.channelEntries[index].channelID
-	ui.updateHeader()
-
-	ui.showCachedMessages()
-	go ui.refreshMessages()
-}
-
-// showCachedMessages renders whatever the state cache already holds for the
-// selected channel so switching channels feels instant; a background REST
-// refresh fills in anything the cache missed.
-func (ui *chatUI) showCachedMessages() {
-	channelID := ui.selectedChannelID
-
-	cached, err := ui.state.Cabinet.Messages(channelID)
-	if err != nil || len(cached) == 0 {
-		return
-	}
-
-	// Snowflake IDs increase over time; sorting makes the order
-	// deterministic regardless of how the store kept them.
-	slices.SortStableFunc(cached, func(a, b discord.Message) int {
-		return cmp.Compare(a.ID, b.ID)
-	})
-
-	fyne.Do(func() {
-		if ui.selectedChannelID != channelID {
-			return
-		}
-
-		ui.messages = cached
-		ui.renderMessages()
-		ui.messagesScroll.ScrollToBottom()
-	})
-}
-
-// refreshMessages replaces the cached view with authoritative history.
-func (ui *chatUI) refreshMessages() {
-	channelID := ui.selectedChannelID
-
-	messages, err := ui.session.Client.Messages(channelID, 50)
-	fyne.Do(func() {
-		if ui.selectedChannelID != channelID {
-			return
-		}
-
-		if err != nil {
-			ui.setStatus(fmt.Sprintf("failed to load messages: %v", err))
-
-			return
-		}
-
-		// The API returns newest first; render oldest first.
-		ui.messages = slices.Clone(messages)
-		slices.Reverse(ui.messages)
-
-		ui.renderMessages()
-		ui.messagesScroll.ScrollToBottom()
-	})
-}
-
-// renderMessages rebuilds the message list widget. Must run on the UI thread.
-func (ui *chatUI) renderMessages() {
-	ui.messagesBox.Objects = nil
-	for _, message := range ui.messages {
-		ui.messagesBox.Add(ui.messageWidget(message))
-	}
-
-	ui.messagesBox.Refresh()
-}
-
-// messageWidget renders one message as a single IRC-style line: timestamp,
-// author and content. Reactions and embeds, when present, sit below it.
-func (ui *chatUI) messageWidget(message discord.Message) fyne.CanvasObject {
-	timestamp := message.Timestamp.Format("3:04 PM")
-
-	line := widget.NewRichText()
-	line.Segments = append(line.Segments,
-		&widget.TextSegment{
-			Text:  timestamp + " ",
-			Style: widget.RichTextStyle{ColorName: theme.ColorNamePlaceHolder},
-		},
-		&widget.TextSegment{
-			Text:  message.Author.Username + "  ",
-			Style: widget.RichTextStyle{TextStyle: fyne.TextStyle{Bold: true}},
-		},
-	)
-	line.Segments = append(line.Segments, inlineSegments(message.Content)...)
-	line.Wrapping = fyne.TextWrapWord
-
-	reactions := ui.reactionRowWidgets(message)
-	images := messageImageWidgets(message)
-	embeds := embedWidgets(message.Embeds)
-
-	extra := []fyne.CanvasObject{}
-	if len(reactions) > 0 || len(images) > 0 {
-		// HBox pins children to their minimum widths so images and chips
-		// stay left-aligned instead of being stretched across the column.
-		extra = append(extra, container.NewHBox(append(reactions, images...)...))
-	}
-	if len(embeds) > 0 {
-		extra = append(extra, container.NewVBox(embeds...))
-	}
-	if len(extra) == 0 {
-		return line
-	}
-
-	return container.NewBorder(nil, container.NewVBox(extra...), nil, nil, line)
-}
-
-// eventLoop consumes gateway events and updates the open channel's view.
-func (ui *chatUI) eventLoop() {
-	for event := range ui.events {
-		switch typedEvent := event.(type) {
-		case *gateway.MessageReactionAddEvent:
-			if typedEvent.ChannelID != ui.selectedChannelID {
-				continue
-			}
-
-			reactionMessageID := typedEvent.MessageID
-			reactionEmoji := string(typedEvent.Emoji.APIString())
-			fyne.Do(func() {
-				ui.reactions.add(reactionMessageID, reactionEmoji)
-				ui.renderMessages()
-			})
-		case *gateway.MessageReactionRemoveEvent:
-			if typedEvent.ChannelID != ui.selectedChannelID {
-				continue
-			}
-
-			removedMessageID := typedEvent.MessageID
-			removedEmoji := string(typedEvent.Emoji.APIString())
-			fyne.Do(func() {
-				ui.reactions.remove(removedMessageID, removedEmoji)
-				ui.renderMessages()
-			})
-		case *gateway.TypingStartEvent:
-			ui.handleTypingEvent(*typedEvent)
-		case *gateway.GuildCreateEvent, *gateway.ChannelCreateEvent, *gateway.GuildDeleteEvent, *gateway.ChannelDeleteEvent:
-			ui.requestSidebarSync()
-		case *gateway.MessageCreateEvent:
-			if typedEvent.ChannelID != ui.selectedChannelID {
-				continue
-			}
-
-			message := typedEvent.Message
-			fyne.Do(func() {
-				ui.messages = append(ui.messages, message)
-				ui.renderMessages()
-				ui.messagesScroll.ScrollToBottom()
-			})
-		case *gateway.MessageUpdateEvent:
-			if typedEvent.ChannelID != ui.selectedChannelID {
-				continue
-			}
-
-			updated := typedEvent.Message
-			fyne.Do(func() {
-				for position, existing := range ui.messages {
-					if existing.ID == updated.ID {
-						ui.messages[position] = updated
-
-						break
-					}
-				}
-
-				ui.renderMessages()
-			})
-		case *gateway.MessageDeleteEvent:
-			if typedEvent.ChannelID != ui.selectedChannelID {
-				continue
-			}
-
-			messageID := typedEvent.ID
-			fyne.Do(func() {
-				for position, existing := range ui.messages {
-					if existing.ID == messageID {
-						ui.messages = append(ui.messages[:position], ui.messages[position+1:]...)
-
-						break
-					}
-				}
-
-				ui.renderMessages()
-			})
-		}
-	}
-}
-
-// sendMessage posts the composer text to the selected channel.
-func (ui *chatUI) sendMessage() {
-	content := strings.TrimSpace(ui.composerEntry.Text)
-	if content == "" || ui.selectedChannelID == 0 {
-		return
-	}
-
-	ui.composerEntry.SetText("")
-
-	channelID := ui.selectedChannelID
-
-	go func() {
-		_, err := ui.session.Client.SendMessage(channelID, content)
-		if err != nil {
-			ui.logger.Printf("send failed: %v", err)
-			ui.setStatus(fmt.Sprintf("failed to send: %v", err))
-
-			return
-		}
-
-		// The sent message arrives back through MESSAGE_CREATE.
-		ui.setStatus("")
-	}()
 }

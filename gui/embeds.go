@@ -57,11 +57,13 @@ func embedCardWidget(embed discord.Embed) fyne.CanvasObject {
 	cardParts = append(cardParts, embedTitleWidget(embed.Title, embed.URL))
 
 	if embed.Author != nil && embed.Author.Name != "" {
-		cardParts = append(cardParts, widget.NewLabel(embed.Author.Name))
+		authorLabel := widget.NewLabel(embed.Author.Name)
+		authorLabel.Truncation = fyne.TextTruncateEllipsis
+		cardParts = append(cardParts, authorLabel)
 	}
 
 	if embed.Description != "" {
-		cardParts = append(cardParts, widget.NewLabel(embed.Description))
+		cardParts = append(cardParts, wrappedLabel(embed.Description))
 	}
 
 	for _, field := range embed.Fields {
@@ -69,13 +71,14 @@ func embedCardWidget(embed discord.Embed) fyne.CanvasObject {
 	}
 
 	if footerLine := embedFooterLine(embed); footerLine != "" {
-		footerLabel := widget.NewLabel(footerLine)
+		footerLabel := wrappedLabel(footerLine)
 		footerLabel.Importance = widget.LowImportance
 		cardParts = append(cardParts, footerLabel)
 	}
 
 	if embed.Image != nil && embed.Image.URL != "" {
 		imageLabel := widget.NewLabel(string(embed.Image.URL))
+		imageLabel.Truncation = fyne.TextTruncateEllipsis
 		imageLabel.Importance = widget.LowImportance
 		cardParts = append(cardParts, imageLabel)
 	}
@@ -89,23 +92,43 @@ func embedCardWidget(embed discord.Embed) fyne.CanvasObject {
 // the embed carries a URL. An unparseable URL degrades to plain bold text.
 func embedTitleWidget(title string, link discord.URL) fyne.CanvasObject {
 	boldStyle := fyne.TextStyle{Bold: true}
+
+	plainTitle := func() fyne.CanvasObject {
+		titleLabel := widget.NewLabelWithStyle(title, fyne.TextAlignLeading, boldStyle)
+		titleLabel.Wrapping = fyne.TextWrapWord
+
+		return titleLabel
+	}
+
 	if link == "" {
-		return widget.NewLabelWithStyle(title, fyne.TextAlignLeading, boldStyle)
+		return plainTitle()
 	}
 
 	parsedURL, err := url.Parse(string(link))
 	if err != nil {
-		return widget.NewLabelWithStyle(title, fyne.TextAlignLeading, boldStyle)
+		return plainTitle()
 	}
 
-	return widget.NewHyperlinkWithStyle(title, parsedURL, fyne.TextAlignLeading, boldStyle)
+	titleLink := widget.NewHyperlinkWithStyle(title, parsedURL, fyne.TextAlignLeading, boldStyle)
+	titleLink.Wrapping = fyne.TextWrapWord
+
+	return titleLink
+}
+
+// wrappedLabel is a word-wrapping label. Card text must wrap: an unwrapped
+// label's MinSize is its full text width, which widens the whole window.
+func wrappedLabel(text string) *widget.Label {
+	label := widget.NewLabel(text)
+	label.Wrapping = fyne.TextWrapWord
+
+	return label
 }
 
 // embedFieldRowWidget renders one embed field as a bold name above its
 // wrapped value.
 func embedFieldRowWidget(field discord.EmbedField) fyne.CanvasObject {
 	nameLabel := widget.NewLabelWithStyle(field.Name, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
-	return container.NewVBox(nameLabel, widget.NewLabel(field.Value))
+	return container.NewVBox(nameLabel, wrappedLabel(field.Value))
 }
 
 // embedFooterLine combines the footer text and timestamp into one line,

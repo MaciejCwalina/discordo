@@ -37,8 +37,13 @@ func connect(token string) (*session.Session, *state.State, error) {
 	discordSession.Client = discohttp.NewClient(token)
 	discordState := state.NewFromSession(discordSession, defaultstore.New())
 
+	// READY arrives inside Open and carries the mute settings, so the
+	// store must subscribe before the gateway opens.
+	trackMuteSettings(discordState)
+
 	if err := discordSession.Open(context.Background()); err != nil {
 		_ = discordSession.Close()
+		forgetMuteSettings(discordState)
 
 		return nil, nil, fmt.Errorf("open gateway session: %w", err)
 	}

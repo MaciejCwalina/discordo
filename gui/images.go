@@ -1,17 +1,21 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"image"
 	"image/draw"
+	_ "image/gif"
+	"io"
 	"log"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
+	_ "golang.org/x/image/webp"
 
 	"github.com/ayn2op/arikawa/v3/discord"
 )
@@ -32,6 +36,9 @@ var imageFetchLimit = make(chan struct{}, 4)
 // imageMaxDimension bounds decoded image size to keep memory use low.
 const imageMaxDimension = 320
 
+// imageThumbnailHeight is the height of the box a thumbnail is laid out in.
+const imageThumbnailHeight = 200
+
 // imageWidgetFor returns a widget showing the image at url. The first use
 // kicks off a background fetch; later uses serve the cached widget.
 func imageWidgetFor(url string) fyne.CanvasObject {
@@ -45,12 +52,12 @@ func imageWidgetFor(url string) fyne.CanvasObject {
 		cached = &canvas.Image{FillMode: canvas.ImageFillContain}
 		storeCachedImage(url, cached)
 
-		go fetchImageInto(cached, url)
+		go fetchImageInto(cached, url, imageMaxDimension)
 	}
 
 	// The raw canvas.Image reports a near-zero MinSize until an image loads;
 	// pin the thumbnail box so layout stays stable.
-	return newMinSizeWrap(cached, fyne.NewSize(imageMaxDimension, 200))
+	return newMinSizeWrap(cached, fyne.NewSize(imageMaxDimension, imageThumbnailHeight))
 }
 
 // lookupCachedImage returns the cached widget for url, if any.
@@ -71,51 +78,92 @@ func storeCachedImage(url string, widget *canvas.Image) {
 	imageCache.entries[url] = widget
 }
 
-// fetchImageInto downloads url, decodes and downscales it, then installs the
-// result into target on the UI thread.
-func fetchImageInto(target *canvas.Image, url string) {
+// imageDownloadLimit caps how many bytes one image download may read, so a
+// mislabeled huge file cannot exhaust memory.
+const imageDownloadLimit = 32 << 20
+
+// fetchImageInto loads url via loadImage and installs the result into
+// target on the UI thread.
+func fetchImageInto(target *canvas.Image, url string, limit int) {
+	loaded, err := loadImage(url, limit)
+	if err != nil {
+		log.Printf("image load failed for %s: %v", url, err)
+
+		return
+	}
+
+	fyne.Do(func() {
+		target.Image = loaded
+		target.Refresh()
+	})
+}
+
+// loadImage returns the image at url, from the disk cache when present and
+// otherwise downloaded (and then cached), downscaled to fit within limit
+// pixels. It blocks, so call it off the UI thread.
+func loadImage(url string, limit int) (image.Image, error) {
 	imageFetchLimit <- struct{}{}
 	defer func() { <-imageFetchLimit }()
 
+	decoded, ok := decodeCachedImage(url)
+	if !ok {
+		data, err := downloadImage(url)
+		if err != nil {
+			return nil, err
+		}
+
+		decoded, _, err = image.Decode(bytes.NewReader(data))
+		if err != nil {
+			return nil, fmt.Errorf("decode: %w", err)
+		}
+
+		// Only bytes that decoded are cached, so an error page never
+		// poisons the cache.
+		writeImageDiskCache(url, data)
+	}
+
+	return downscaleTo(decoded, limit), nil
+}
+
+// decodeCachedImage decodes url's bytes from the disk cache, if present
+// and still valid.
+func decodeCachedImage(url string) (image.Image, bool) {
+	data, found := readImageDiskCache(url)
+	if !found {
+		return nil, false
+	}
+
+	decoded, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, false
+	}
+
+	return decoded, true
+}
+
+// downloadImage fetches the raw bytes at url.
+func downloadImage(url string) ([]byte, error) {
 	requestContext, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
 	request, err := http.NewRequestWithContext(requestContext, http.MethodGet, url, nil)
 	if err != nil {
-		log.Printf("image request failed for %s: %v", url, err)
-
-		return
+		return nil, err
 	}
 
 	request.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) discord-gui")
 
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
-		log.Printf("image fetch failed for %s: %v", url, err)
-
-		return
+		return nil, err
 	}
 	defer response.Body.Close()
 
 	if response.StatusCode != http.StatusOK {
-		log.Printf("image status %d for %s", response.StatusCode, url)
-
-		return
+		return nil, fmt.Errorf("status %d", response.StatusCode)
 	}
 
-	decoded, _, err := image.Decode(response.Body)
-	if err != nil {
-		log.Printf("image decode failed for %s: %v", url, err)
-
-		return
-	}
-
-	fyne.Do(func() {
-		target.Image = downscaleTo(decoded, imageMaxDimension)
-		target.Refresh()
-	})
-
-	log.Printf("image loaded %s", url)
+	return io.ReadAll(io.LimitReader(response.Body, imageDownloadLimit))
 }
 
 // downscaleTo shrinks source so neither dimension exceeds limit, preserving
@@ -148,16 +196,12 @@ func downscaleTo(source image.Image, limit int) image.Image {
 }
 
 // messageImageWidgets returns inline image widgets for a message's image
-// attachments and embed images.
-func messageImageWidgets(message discord.Message) []fyne.CanvasObject {
+// attachments and embed images. Tapping one calls onOpen with its URL.
+func messageImageWidgets(message discord.Message, onOpen func(url string)) []fyne.CanvasObject {
 	widgets := []fyne.CanvasObject{}
 
-	if len(message.Attachments) > 0 {
-		log.Printf("debug: message %s has %d attachments", message.ID, len(message.Attachments))
-	}
-
 	for _, attachment := range message.Attachments {
-		if !strings.HasPrefix(attachment.ContentType, "image/") {
+		if !isImageAttachment(attachment) {
 			continue
 		}
 
@@ -166,8 +210,8 @@ func messageImageWidgets(message discord.Message) []fyne.CanvasObject {
 			url = attachment.Proxy
 		}
 
-		if imageWidget := imageWidgetFor(url); imageWidget != nil {
-			widgets = append(widgets, imageWidget)
+		if url != "" {
+			widgets = append(widgets, newTappableImage(newThumbnail(url, attachment.Width, attachment.Height), url, onOpen))
 		}
 	}
 
@@ -176,9 +220,7 @@ func messageImageWidgets(message discord.Message) []fyne.CanvasObject {
 			continue
 		}
 
-		if imageWidget := imageWidgetFor(embed.Image.URL); imageWidget != nil {
-			widgets = append(widgets, imageWidget)
-		}
+		widgets = append(widgets, newTappableImage(newThumbnail(embed.Image.URL, embed.Image.Width, embed.Image.Height), embed.Image.URL, onOpen))
 	}
 
 	return widgets
